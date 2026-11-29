@@ -154,7 +154,6 @@ const ABILITY_TEXTURE_OVERRIDES: ReadonlyMap<string, string> = new Map([
     ["Arrows Wingshield Blessing", "arrows_wingshield_aura_256"],
     ["Angelic Host Blessing", "angelic_host_256"],
     ["Sharpened Weapons Blessing", "sharpened_weapons_aura_256"],
-    [TRIUMPHANT_ROAR, "riot_256"],
 ]);
 
 export const abilityToTextureName = (abilityName: string): string =>
