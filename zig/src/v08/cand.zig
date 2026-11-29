@@ -253,7 +253,7 @@ const Gen = struct {
             if (!std.math.isFinite(cand.ed)) return;
             if (self.out.n >= 2 and !(cand.ed > self.out.items[1].ed)) return;
             self.out.items[1] = cand.*;
-            util.copyDecision(&self.out.items[1].d, &cand.d);
+            util.rebaseDecisionSlices(&self.out.items[1].d, &cand.d);
             self.out.n = 2;
             return;
         }
@@ -263,7 +263,7 @@ const Gen = struct {
         }
         self.out.items[self.out.n] = cand.*;
         // The decision's path slices point into its own buffers; rebase them after the copy.
-        util.copyDecision(&self.out.items[self.out.n].d, &cand.d);
+        util.rebaseDecisionSlices(&self.out.items[self.out.n].d, &cand.d);
         self.out.n += 1;
     }
 
@@ -1746,6 +1746,7 @@ const Gen = struct {
         const u = self.unit();
         const team = u.team;
         var targets: [st.MAX_UNITS]u8 = undefined;
+        var target_cells: [st.MAX_UNITS]engine.Cells = undefined;
         var nt: usize = 0;
         const forced: i32 = if (u.target >= 0 and u.target < s.n_units and !s.units[@intCast(u.target)].isDead()) @as(i32, u.target) else -1;
         for (s.holderOrder()) |i_slot| {
@@ -1757,6 +1758,7 @@ const Gen = struct {
             if (e.isHidden() or engine.cowardBarred(s, u, e) or u.cannotAttack(e.uid)) continue;
             if (forced >= 0 and forced != @as(i32, @intCast(i))) continue;
             targets[nt] = @intCast(i);
+            target_cells[nt] = engine.unitCells(e);
             nt += 1;
         }
         if (nt == 0) return;
@@ -1795,8 +1797,8 @@ const Gen = struct {
             }
         }.f;
         // In-place strikes: enemies already adjacent to the current footprint.
-        for (targets[0..nt]) |ti| {
-            if (ai.adjacent(engine.unitCells(&s.units[ti]).slice(), mine.slice())) add(self, &damage, &pairs, &np, ti, base, null);
+        for (targets[0..nt], target_cells[0..nt]) |ti, cells| {
+            if (ai.adjacent(cells.slice(), mine.slice())) add(self, &damage, &pairs, &np, ti, base, null);
         }
         // Move-and-strike: every reachable stand whose footprint touches a target. meleeCumulativeHpAfterMove: with a Fire
         // Wall on the board, or Cowardice on a lava route (Made of Fire's max hp), a moving stand takes the projected walk's
@@ -1819,9 +1821,9 @@ const Gen = struct {
                         post_hp = firewall.stackHp(projected);
                     }
                 }
-                for (targets[0..nt]) |ti| {
+                for (targets[0..nt], target_cells[0..nt]) |ti, cells| {
                     if (coward and post_hp < util.cumulativeHp(&s.units[ti])) continue;
-                    if (ai.adjacent(body.slice(), engine.unitCells(&s.units[ti]).slice())) add(self, &damage, &pairs, &np, ti, r.cell, @intCast(ri));
+                    if (ai.adjacent(body.slice(), cells.slice())) add(self, &damage, &pairs, &np, ti, r.cell, @intCast(ri));
                 }
             }
         }
@@ -1834,7 +1836,10 @@ const Gen = struct {
         }
         var cand: Candidate = undefined;
         if (self.opt.enrich) {
+            // Only a matching melee target can share the incumbent's action signature.
+            const target = meleeTargetOf(&self.out.items[0].d);
             for (pairs[0..np]) |*p| {
+                if (p.target != target) continue;
                 self.meleeCandidate(mp, p, &cand);
                 self.enrich(&cand);
             }
@@ -1972,7 +1977,7 @@ pub fn enumerate(c: *ai.Ctx, incumbent: *const ai.Decision, opt: Options, out: *
             if (isOneModelDecoy(c.s, meleeTargetOf(&out.items[i].d))) continue;
             if (k != i) {
                 out.items[k] = out.items[i];
-                util.copyDecision(&out.items[k].d, &out.items[i].d);
+                util.rebaseDecisionSlices(&out.items[k].d, &out.items[i].d);
             }
             k += 1;
         }

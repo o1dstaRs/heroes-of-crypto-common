@@ -81,9 +81,8 @@ fn noMeleeRetreat(c: *ai.Ctx, out: *ai.Decision) void {
     const base = engine.baseCell(u);
     var best: ?*const pathing.Route = null;
     var best_score = -std.math.inf(f64);
-    var buf: [64]Cell = undefined;
     for (mp.known()) |*r| {
-        if (mp.routeCells(r, &buf) == 0 or (r.cell.x == base.x and r.cell.y == base.y)) continue;
+        if (ai.sameCell(r.cell, base)) continue;
         const fp = ai.footprintForAnchor(u, r.cell);
         var pinned = false;
         var dist = std.math.inf(f64);
@@ -478,15 +477,16 @@ fn meleeByPolicy(c: *ai.Ctx, out: *ai.Decision) void {
     // Move-and-strike, when the unit can move. With a Fire Wall on the board (or a dead stack) a move the projected walk
     // would end the actor's turn with is skipped (actorCannotDieWhileMoving, projectPostMoveActorAvailability).
     const mp = c.actualPath();
-    var buf: [64]Cell = undefined;
     const routes = if (u.canMove()) mp.known() else mp.known()[0..0];
     const actor_safe = s.fight.n_fire == 0 and u.amount_alive > 0;
     for (routes) |*r| {
-        const len = mp.routeCells(r, &buf);
-        if (len == 0) continue;
         const fp = ai.footprintForAnchor(u, r.cell);
         if (!engine.cellsFreeFor(s, c.ui, fp.slice())) continue;
-        if (!actor_safe and !ai.sameCell(r.cell, base) and !firewall.projectPostMove(s, c.ui, buf[0..len], fp.slice(), r.has_lava).available) continue;
+        if (!actor_safe and !ai.sameCell(r.cell, base)) {
+            var route: [64]Cell = undefined;
+            const len = mp.routeCells(r, &route);
+            if (!firewall.projectPostMove(s, c.ui, route[0..len], fp.slice(), r.has_lava).available) continue;
+        }
         for (enemies[0..n_enemies], enemy_cells[0..n_enemies]) |e, *ec| {
             if (util.footprintsNear(fp.slice(), ec.slice())) {
                 Consider.f(&best, e, r.cell, r, scorer.score(e, ec.slice(), r.cell, fp.slice()));
@@ -764,9 +764,7 @@ fn repositionByPolicy(c: *ai.Ctx, out: *ai.Decision) void {
     const mp = c.actualPath();
     var best: ?*const pathing.Route = null;
     var best_score = -std.math.inf(f64);
-    var buf: [64]Cell = undefined;
     for (mp.known()) |*r| {
-        if (mp.routeCells(r, &buf) == 0) continue;
         const cell = r.cell;
         const ed = Geo.minEnemy(cell, en);
         const advance = (base_enemy - ed) / steps;

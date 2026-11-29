@@ -709,6 +709,11 @@ fn rebase(slice: []const Cell, from: []const Cell, to: []Cell) []const Cell {
 /// Copies a decision, re-pointing its actions' cell slices into the copy's own buffers.
 pub fn copyDecision(dst: *ai.Decision, src: *const ai.Decision) void {
     dst.* = src.*;
+    rebaseDecisionSlices(dst, src);
+}
+
+/// Re-point cell slices after a caller copies a struct containing a decision.
+pub fn rebaseDecisionSlices(dst: *ai.Decision, src: *const ai.Decision) void {
     for (dst.actions[0..dst.n]) |*a| switch (a.*) {
         .move_unit => |*m| {
             m.path = rebase(m.path, &src.path, &dst.path);
