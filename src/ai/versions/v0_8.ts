@@ -20,6 +20,7 @@ import type { UnitsHolder } from "../../units/units_holder";
 import type { XY } from "../../utils/math";
 import type { IAIStrategy, IDecisionContext, IPlacementContext } from "../ai_strategy";
 import { enumerateCandidates, type CandidateKind, type IEnumeratedCandidate } from "../candidates";
+import { protectSatyrHelpingHandPlacement } from "../placement/satyr_helping_hand";
 import { otherTeam } from "./v0_1";
 import { type ICasterRouterPolicy, routeUniversalCasterWithPolicy, V07_CASTER_ROUTER_POLICY } from "./caster_router";
 import { strategyVersionMatchesExperimentScope } from "./experiment_scope";
@@ -646,9 +647,23 @@ export class StrategyV0_8 extends StrategyV0_7 {
                   })
                 : undefined;
         const protectedLayout = v08BacklineProtectorPlacement(units, productionContext) ?? cornered ?? inherited;
-        return strategyVersionMatchesExperimentScope(this.version, process.env[V08_BLACKSMITH_ROLE_VERSIONS_ENV])
+        const layout = strategyVersionMatchesExperimentScope(
+            this.version,
+            process.env[V08_BLACKSMITH_ROLE_VERSIONS_ENV],
+        )
             ? v08BlacksmithCraftPlacement(units, productionContext, protectedLayout)
             : protectedLayout;
+        return this.version === "v0.8"
+            ? protectSatyrHelpingHandPlacement(
+                  units,
+                  {
+                      team: productionContext.team,
+                      sideOrientedPlacement: productionContext.sideOrientedPlacement === true,
+                      legalCellHashes: productionContext.placement.possibleCellHashes(),
+                  },
+                  layout,
+              )
+            : layout;
     }
     protected override frontMove(unit: Unit, context: IDecisionContext, decision: GameAction[]): GameAction[] {
         const strongerRangedPosture = v08HasStrongerRangedPosture(

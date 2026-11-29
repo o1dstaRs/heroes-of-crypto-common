@@ -22,6 +22,7 @@ import {
 } from "../setup/a19_striker_rush_identity";
 import { A19_WANDERING_MAGE_SUPPORT_POLICY } from "../wandering_mage_support";
 import { A19_UNIT_SUPPORT_POLICY } from "../support_setup";
+import { SATYR_HELPING_HAND_POLICY_ID } from "../satyr_helping_hand";
 import { A19_NIGHTMARE_WALL_MOVEMENT_POLICY } from "../nightmare_wall_movement";
 import { BATTLE_MAGE_TARGET_POLICY } from "../battle_mage_targets";
 
@@ -251,6 +252,8 @@ export const V08_A19_SEARCH_RULES = Object.freeze({
     // attack, and while an attack is scored no plain move ends next to an enemy. Confirmed not to cost strength.
     SEARCH_A19_KEEP_MELEE_ATTACK: "1",
     SEARCH_A19_KEEP_CONTACT_ATTACK: "1",
+    // In the early laps, prefer blocking a pending shot when both melee attacks win the deep comparison.
+    SEARCH_A19_PREFER_SHOOTER_PIN: "1",
 } as const);
 
 /** Adaptive budget: what a breaker overrun degrades the next decisions to (wall-clock mode only). */
@@ -281,7 +284,7 @@ export const V08_A19_GENOME_SHA256 = "1ff72691020e57cda1432d08c240a4a32ce8726ad8
 // The sealed environment's fingerprint. 2026-11-26: SEARCH_A19_NEURAL_TIES left the environment with the A19 neural
 // correction (owner decision); before that the fingerprint was 429c490e0b611975db37f33c7111c7553b2f8d72c108e03f56f70df01636fb2e.
 export const V08_A19_BEHAVIOR_ENVIRONMENT_SHA256 =
-    "9c9ff683e10eb1bedb57676b205072ffa45ba5da3b1db9c9b43140e81c7862bf" as const;
+    "0ba895b48b3213e3d77dd4ab962f300cdd8233030214be4f3126095bd982adfb" as const;
 
 /**
  * User-adopted neutral cemetery barrel deliberation. The switch lives in `SearchDriver`; this record keeps the
@@ -670,8 +673,8 @@ export const V08_A19_SOURCE_LEDGER = Object.freeze([
     Object.freeze({
         role: "native-v08-combat" as const,
         source: "src/ai/versions/v0_8.ts" as const,
-        // Ends with the coherent melee approach of profile v22.
-        sha256: "07b86b77f43fce6e2ff7c766d73c4cc7afd56ccb138d9b3d05acf6dcac975163" as const,
+        // The native combat chain and Satyr's own-formation placement.
+        sha256: "66c2f203bda0474b938f5d2767995c17aab14f5c1c817d68f887b6b27a7e4615" as const,
     }),
     Object.freeze({
         role: "search-driver" as const,
@@ -687,12 +690,13 @@ export const V08_A19_SOURCE_LEDGER = Object.freeze([
         // Re-pinned: a driver without a native harness (a live bot seat) never asks for the library; only the order of
         // the bank's fallback checks changes.
         // Profile v40 adds the advance toward the main fight to neutral-barrel deliberation.
-        sha256: "11127d8f031dff926365ea4ca353d4dfc2317726704da6a39d2cb8bfdecd4585" as const,
+        // The shooter pin tie-break runs after the deep comparison and survives material arbitration.
+        sha256: "075da25dd1cc0244656ffa15278af8caf49b94eaa60c9d16baf7097c22cf8704" as const,
     }),
     Object.freeze({
         role: "unit-support-setup" as const,
         source: "src/ai/support_setup.ts" as const,
-        sha256: "c072fd7e5165863573d2e807401477593039fba85a9b6c00b8ae76f18f06e1a0" as const,
+        sha256: "a1702daac51d0b8267a5362bd39d907330d64ed0f2da5343515b72313b8eacaa" as const,
     }),
     Object.freeze({
         role: "healer-support-setup" as const,
@@ -707,12 +711,22 @@ export const V08_A19_SOURCE_LEDGER = Object.freeze([
     Object.freeze({
         role: "satyr-contact-support" as const,
         source: "src/ai/satyr_contact_support.ts" as const,
-        sha256: "d03da01acec056a1f88292ede6f762c1932e733c7b52392d298ee74d181d1a0a" as const,
+        sha256: "18acc0a52e52496acb0024c178366b82bb9f91007028c5782f8fdd17a5a7ae71" as const,
+    }),
+    Object.freeze({
+        role: "satyr-helping-hand-targets" as const,
+        source: "src/ai/satyr_helping_hand.ts" as const,
+        sha256: "1701a1714025bb6b67b798b1e82442e3cc57c763c2591e43d6c3af210edfcae2" as const,
+    }),
+    Object.freeze({
+        role: "satyr-helping-hand-placement" as const,
+        source: "src/ai/placement/satyr_helping_hand.ts" as const,
+        sha256: "14c7df21042e9d6cd6a226dd6e4d41d3d93b1c0432168940c4aff4f4caa9fe53" as const,
     }),
     Object.freeze({
         role: "unit-support-adapter" as const,
         source: "src/simulation/a19_support.ts" as const,
-        sha256: "ac15f16a2b5810e269867595201b6c5dd90b364fd680fd61f5b0806bc44856a8" as const,
+        sha256: "a6e1695f9bdf565e10131323fb9497b7ba05beb9d4a12f94834e6664b71bf8ab" as const,
     }),
     Object.freeze({
         role: "gravechain-coverage" as const,
@@ -729,12 +743,12 @@ export const V08_A19_SOURCE_LEDGER = Object.freeze([
         source: "src/ai/candidates.ts" as const,
         // Candidate rays share the player cursor's selectable-edge gate; Through Shot retains free aim.
         // Neutral-barrel deliberation can use the capped move slot for an advance toward the main fight.
-        sha256: "32f0da36cf109da6167820cbb90b12f10b6d42698386ffbbd60b98f50cfa4e8f" as const,
+        sha256: "feceda7ef44f7ba356c015247b40f3cec61e1231c8821a94a10a43b46fb8e7f4" as const,
     }),
     Object.freeze({
         role: "ranged-target-selection" as const,
         source: "src/ai/versions/v0_2.ts" as const,
-        sha256: "7a1cfcecc02a803d2a5d7c4dd0dd41a76b98894b1be62d9fdf88644150849a4d" as const,
+        sha256: "f47adcd3f056d8b834d49e95b60aa5d701355206c310ed6613725341f4471302" as const,
     }),
     Object.freeze({
         role: "ranged-action-validation" as const,
@@ -828,7 +842,7 @@ export const V08_A19_SOURCE_LEDGER = Object.freeze([
         source: "src/simulation/v0_8_a19_search.ts" as const,
         // Re-pinned 2026-11-26: v0.9 and the A19 neural correction removed by owner decision ("yeah lets do it so it
         // is all clean"; "Remove it" for the sandbox correction). Bot seats and Premium decisions are unchanged.
-        sha256: "fbf2bb5c300af51859c47d0f8d8a838eca3de2217b2c4016ee1f8fa366c95690" as const,
+        sha256: "8cc9922b0705481fb8e6bacb6426d2e7352a953dee326e1f62607681acb2758a" as const,
     }),
     Object.freeze({
         role: "default-search-routing" as const,
@@ -897,7 +911,7 @@ export const V08_A19_SOURCE_LEDGER = Object.freeze([
     Object.freeze({
         role: "keep-attack" as const,
         source: "src/ai/keep_attack.ts" as const,
-        sha256: "0085acaca83845a838b56270a95db8996e0626bad06818ad4000acb0b2754dc9" as const,
+        sha256: "89835e32fc4de9060bbd0253cddf1f2c3a27ca55b8bbcaf4a9ef92aa0e7d70f8" as const,
     }),
     Object.freeze({
         role: "coherent-melee-approach" as const,
@@ -914,7 +928,7 @@ export const V08_A19_SOURCE_LEDGER = Object.freeze([
         source: "src/simulation/v0_8_a19_deep_fit.ts" as const,
         // Re-pinned 2026-11-26: v0.9 and the A19 neural correction removed by owner decision ("yeah lets do it so it
         // is all clean"; "Remove it" for the sandbox correction). Bot seats and Premium decisions are unchanged.
-        sha256: "c97f364c99e346ffddb2ec0365b69db044a283b9275e9d3abd575bfec2c33fff" as const,
+        sha256: "603949012c500a25e51236184aef484381ad6f2dc98fb97589742d042cee1806" as const,
     }),
     Object.freeze({
         role: "wild-regen-gift" as const,
@@ -983,7 +997,7 @@ export const V08_A19_SOURCE_LEDGER = Object.freeze([
         source: "src/ai/tactical_split_placement.ts" as const,
         // The split planner; profile v35 adds its screen mode, profile v36 the Water Shield screen body, profile v39 the
         // close-range screen body.
-        sha256: "ded8b068d1148167a9833fc70a44eaf5b082fa8986e0d611468e3efe6a2f8240" as const,
+        sha256: "db0ad71df79cb3fa6a9f57f6581015fad5990f508b213a81b101da34541f8d71" as const,
     }),
 ] as const);
 
@@ -1007,6 +1021,7 @@ export const V08_A19_PROFILE = Object.freeze({
     authoritativeSniperDonorProtection: A19_SNIPER_DONOR_POLICY,
     wanderingMageSupport: A19_WANDERING_MAGE_SUPPORT_POLICY,
     unitSupport: A19_UNIT_SUPPORT_POLICY,
+    satyrHelpingHand: SATYR_HELPING_HAND_POLICY_ID,
     battleMageTargets: BATTLE_MAGE_TARGET_POLICY,
     nightmareWallMovement: A19_NIGHTMARE_WALL_MOVEMENT_POLICY,
     neutralBarrelDeliberation: V08_A19_NEUTRAL_BARREL_DELIBERATION_POLICY,

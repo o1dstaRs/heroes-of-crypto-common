@@ -362,6 +362,11 @@ pub fn covenantBlocks(t: *const Unit, striker: ?*const Unit, element: u8) bool {
     return !a.has(.water_element);
 }
 
+pub fn isHelpingHandRecipient(unit: *const Unit) bool {
+    return unit.level == 1 and !unit.summoned and unit.amount_alive > 1 and
+        (unit.attack_type == AT.MELEE or unit.attack_type == AT.MELEE_MAGIC);
+}
+
 pub const SpellProjection = struct { damage: f64, shield: bool };
 
 /// projectSpellDamageAgainstUnit given the landed damage (spellDamageAgainstUnit): the covenant blocks a hit that is

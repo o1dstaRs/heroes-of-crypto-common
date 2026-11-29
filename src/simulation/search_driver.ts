@@ -211,7 +211,7 @@ import {
     VALUE_FEATURE_NAMES_V2,
 } from "./value_features";
 import { a19CarrierCohesionHoldsBack, a19IsEarlyIsolatingCarrierMove } from "../ai/carrier_cohesion";
-import { applyA19KeepAttack } from "../ai/keep_attack";
+import { applyA19KeepAttack, preferA19ShooterPin } from "../ai/keep_attack";
 import { assertNoLegacySeatEnv, seatEnvName } from "../ai/seat_env";
 
 /**
@@ -673,6 +673,7 @@ const CHALLENGER_KINDS = new Set<CandidateKind>([
 const V08_MOUNTAIN_CHALLENGER_VERSIONS = new Set(["v0.8", "v0.8s"]);
 const V08_FORCE_PRODUCTIVE_INCUMBENT_KINDS = new Set<IncumbentKind>(["idle", "defend", "mine"]);
 const V08_AGGRESSIVE_VERSIONS = new Set(["v0.8", "v0.8s"]);
+const A19_SHOOTER_PIN_MIN_ROLLOUTS = 8;
 // Production v0.8 bakes the v0.8s native policy used by a13, so both names must
 // receive the same search-side target-pressure and urgent-finish semantics.
 const V08_TARGET_PRESSURE_VERSIONS = new Set(["v0.8", "v0.8s"]);
@@ -1489,6 +1490,7 @@ export class SearchDriver {
     /** a19-keep-attack-v1 (`src/ai/keep_attack.ts`): melee units keep attacking instead of only walking up. */
     private readonly a19KeepMeleeAttack: boolean;
     private readonly a19KeepContactAttack: boolean;
+    private readonly a19PreferShooterPin: boolean;
     private readonly a19MaterialLowEvidenceWinningSamples: number;
     private readonly a19ArtifactBarrelAttackCoverage: boolean;
     private readonly a19MeleeBarrelDeliberation: boolean;
@@ -2027,6 +2029,7 @@ export class SearchDriver {
         };
         this.a19KeepMeleeAttack = keepRule("SEARCH_A19_KEEP_MELEE_ATTACK");
         this.a19KeepContactAttack = keepRule("SEARCH_A19_KEEP_CONTACT_ATTACK");
+        this.a19PreferShooterPin = keepRule("SEARCH_A19_PREFER_SHOOTER_PIN");
         const rawWaitDeadlinePolicy =
             this.mode === "search" ? searchEnv("SEARCH_WAIT_DEADLINE_POLICY")?.trim() || "profile" : "profile";
         if (rawWaitDeadlinePolicy !== "profile" && rawWaitDeadlinePolicy !== "operation_bounded") {
@@ -2569,7 +2572,23 @@ export class SearchDriver {
             this.a19MaterialArbitration,
             this.a19MaterialLowEvidenceWinningSamples,
         );
-        return material === selected ? chosen : [...evidence.candidates[material].actions];
+        if (material === selected) return chosen;
+        // A material tie must preserve the shot denial chosen among eligible, equally scored melee attacks.
+        const finalIndex =
+            this.a19PreferShooterPin &&
+            evidence.rolloutCount >= A19_SHOOTER_PIN_MIN_ROLLOUTS &&
+            material > 0 &&
+            selected > 0
+                ? preferA19ShooterPin(
+                      unit,
+                      rootDecisionContext,
+                      evidence.candidates,
+                      evidence.means,
+                      [selected],
+                      material,
+                  )
+                : material;
+        return finalIndex === selected ? chosen : [...evidence.candidates[finalIndex].actions];
     }
     private resetA19MaterialEvidence(): void {
         this.a19MaterialEvidence = undefined;
@@ -4522,6 +4541,26 @@ export class SearchDriver {
                     bestIdx = arbitratedIndex;
                     bestChallengerIdx = arbitratedIndex > 0 ? arbitratedIndex : bestChallengerIdx;
                     provisionalWouldOverride = arbitratedIndex !== 0;
+                }
+            }
+            if (
+                this.a19PreferShooterPin &&
+                version === "v0.8" &&
+                this.effectiveRollouts() >= A19_SHOOTER_PIN_MIN_ROLLOUTS &&
+                provisionalWouldOverride &&
+                !this.observeOnly
+            ) {
+                const pinIndex = preferA19ShooterPin(
+                    unit,
+                    this.deps,
+                    scoredCandidates,
+                    means,
+                    selectionIndices,
+                    bestIdx,
+                );
+                if (pinIndex !== bestIdx) {
+                    bestIdx = pinIndex;
+                    bestChallengerIdx = pinIndex;
                 }
             }
         } catch (error) {

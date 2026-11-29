@@ -77,6 +77,8 @@ describe("tournament entrant-A research strategy profile", () => {
             "healer-support-setup",
             "wandering-mage-support",
             "satyr-contact-support",
+            "satyr-helping-hand-targets",
+            "satyr-helping-hand-placement",
             "unit-support-adapter",
             "gravechain-coverage",
             "last-fuse-trades",

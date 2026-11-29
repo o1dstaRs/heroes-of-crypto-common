@@ -48,18 +48,22 @@ describe("render_ai_meta_report", () => {
         });
         expect(html).toContain("Current policy · observational evidence");
         expect(html).toContain('id="doctrine-body"');
-        expect(html).toContain("purchases actually applied in each physical seat");
+        expect(html).toContain("Upgrade rows track the purchases made in each seat.");
         const embedded = JSON.parse(
             html.match(/<script type="application\/json" id="report-data">([\s\S]*?)<\/script>/)![1],
         );
         expect(embedded.doctrines).toEqual(doctrines);
     });
-    test("puts actual run dates and measured duration in the compact header", () => {
+    test("shows a compact start for Zig runs and keeps timing under Method", () => {
         const html = renderAiMetaReport({
             generatedAt: "2026-11-05T07:04:34.858Z",
             provenance: {
                 fightVersion: "v0.8",
-                fightProfile: { candidateId: "a19", search: { horizon: 64, rollouts: 2 } },
+                fightProfile: {
+                    candidateId: "a19",
+                    searchBackend: "verified-zig-deepening",
+                    search: { horizon: 64, rollouts: 2, chanceSampling: "actor-antithetic" },
+                },
                 timing: {
                     startedAt: "2026-11-04T17:01:08Z",
                     finishedAt: "2026-11-05T07:04:11.494Z",
@@ -70,22 +74,25 @@ describe("render_ai_meta_report", () => {
             rankings: {},
         });
         const header = html.slice(html.indexOf('<header id="report-top"'), html.indexOf("</header>"));
-        expect(header).toContain("v0.8 + A19");
-        expect(header).toContain("H64 / R2 search");
-        expect(header).toContain("Run dates and duration");
-        expect(header).toContain('datetime="2026-11-04T17:01:08.000Z"');
-        expect(header).toContain('datetime="2026-11-05T07:04:11.494Z"');
-        expect(header).toContain('datetime="2026-11-05T07:04:34.858Z"');
-        expect(header).toContain("14h 3m 3s");
-        expect(header).toContain("2026-11-04 17:01 UTC");
+        expect(header).toContain("4,002 simulated fights · 1 cohort · Zig search");
+        expect(header).not.toContain("Run dates and duration");
+        expect(html).not.toContain("48.91% against R4");
+        const method = html.slice(html.indexOf('<section id="method"'), html.indexOf("</main>"));
+        expect(method).toContain('<details id="execution" class="details-card run-details">');
+        expect(method).toContain("v0.8 + A19 · Zig deepening");
+        expect(method).toContain("Run dates and duration");
+        expect(method).toContain('datetime="2026-11-04T17:01:08.000Z"');
+        expect(method).toContain('datetime="2026-11-05T07:04:11.494Z"');
+        expect(method).toContain('datetime="2026-11-05T07:04:34.858Z"');
+        expect(method).toContain("14h 3m 3s");
+        expect(method).toContain("2026-11-04 17:01 UTC");
         expect(html).toContain('timeZoneName:"short"');
     });
 
     test("missing run times stay explicit instead of becoming invalid dates or invented durations", () => {
         const html = renderAiMetaReport({ rankings: {} });
-        const header = html.slice(html.indexOf('<header id="report-top"'), html.indexOf("</header>"));
-        expect(header).toContain("Not reported");
-        const metadata = header.match(/<dl class="run-meta"[\s\S]*?<\/dl>/)![0];
+        const metadata = html.match(/<dl class="run-meta"[\s\S]*?<\/dl>/)![0];
+        expect(metadata).toContain("Not reported");
         expect(metadata).not.toContain("Invalid Date");
         expect(metadata).not.toContain("NaN");
         expect(metadata).not.toContain("0h 0m 0s");
@@ -95,17 +102,23 @@ describe("render_ai_meta_report", () => {
         const root = mkdtempSync(resolve(tmpdir(), "hoc-report-icons-"));
         const images = resolve(root, "canonical-images");
         const siteArtifacts = resolve(root, "site/public/assets/images/artifacts");
+        const siteSynergies = resolve(root, "site/public/assets/images/synergies");
         mkdirSync(images, { recursive: true });
         mkdirSync(siteArtifacts, { recursive: true });
+        mkdirSync(siteSynergies, { recursive: true });
         const bytes = Buffer.from("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA", "base64");
         writeFileSync(resolve(images, "synergy_morale_256.webp"), bytes);
+        writeFileSync(resolve(siteSynergies, "synergy_break_on_attack_256.webp"), bytes);
         writeFileSync(resolve(siteArtifacts, "artifact_t1_tome_of_amplification_256.webp"), bytes);
         writeFileSync(resolve(siteArtifacts, "artifact_t1_rime_charm_256.webp"), bytes);
         try {
             const html = renderAiMetaReport(
                 {
                     rankings: {
-                        synergies: [{ key: "Life:2:2", name: "Life · Morale & Luck · L2", pairs: 100, scoreRate: 0.5 }],
+                        synergies: [
+                            { key: "Life:2:2", name: "Life · Morale & Luck · L2", pairs: 100, scoreRate: 0.5 },
+                            { key: "Chaos:2:1", name: "Chaos · Break on Attack · L1", pairs: 100, scoreRate: 0.5 },
+                        ],
                         artifactsT1: [
                             {
                                 key: "tome",
@@ -131,6 +144,7 @@ describe("render_ai_meta_report", () => {
             );
             for (const id of [
                 "synergy_morale_256",
+                "synergy_break_on_attack_256",
                 "artifact_t2_tome_of_amplification_256",
                 "artifact_t2_rime_charm_256",
             ])
@@ -158,7 +172,7 @@ describe("render_ai_meta_report", () => {
         expect(html).toContain("16.258 fights/s");
         expect(html).toContain("6 processes × 4 workers");
         expect(html).toContain("0h 0m 45s</td><td>0h 4m 0s");
-        expect(html).toContain("is not CPU time");
+        expect(html).toContain("Total process time adds the elapsed time of each shard.");
     });
 
     test("uses the shard completion timestamp instead of later report generation", () => {
@@ -303,7 +317,8 @@ describe("render_ai_meta_report", () => {
         expect(html).toContain('data-report-jump="overview"');
         expect(html).toContain('data-report-jump="full-rankings"');
         expect(html).toContain('id="full-rankings" data-report-section');
-        expect(html).toContain('class="command-deck-label"');
+        expect(html).toContain('aria-label="Jump to report section"');
+        expect(html).not.toContain('data-report-jump="execution"');
         expect(html).toContain("html::-webkit-scrollbar-thumb");
         expect(html).toContain("scrollbar-color:rgba(220,177,88,.72) #0a0603");
         expect(html).toContain(".leader-art{height:clamp(220px,16.5vw,312px)");

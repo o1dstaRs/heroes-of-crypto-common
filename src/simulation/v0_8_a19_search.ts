@@ -69,6 +69,8 @@ export function createV08A19SearchDriver(
         budgetOverrides?: Readonly<Record<string, string>>;
         /** The Satyr support step's deadline from the start of the decision. */
         supportDeadlineMs?: number;
+        /** Multi-pass searches apply support once after selecting the final decision. */
+        deferSupport?: boolean;
     } = {},
 ): SearchDriver {
     const environment = options.budgetOverrides
@@ -88,6 +90,7 @@ export function createV08A19SearchDriver(
                           deps,
                           match.offlineDeterministicWork === true,
                           options.supportDeadlineMs,
+                          options.deferSupport,
                       )
                     : driver;
             A19_SEARCH_DRIVERS.add(built);

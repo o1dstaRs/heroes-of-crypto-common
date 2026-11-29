@@ -23,9 +23,9 @@ it("labels the Premium pilot without misrepresenting retained draft artifacts as
         },
     });
     expect(html).toContain("Premium coverage study · exploratory evidence");
-    expect(html).toContain("must not be read as zero strength");
+    expect(html).toContain("Rows with no sampled fights have no strength estimate.");
     expect(html).toContain("does not match current ranked public-roster Setup");
-    expect(html).toContain("5/6/7-point doctrine budgets");
+    expect(html).toContain("5-, 6-, and 7-point doctrine budgets");
     expect(html).not.toContain("compares 96 candidates");
     expect(html).not.toContain("Augment plans are the causal unit");
     expect(html).toContain(`"ciHigh":${Math.sqrt(Math.log(40) / 4)}`);

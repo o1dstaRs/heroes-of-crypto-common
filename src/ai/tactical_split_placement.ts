@@ -64,6 +64,8 @@ export interface ITacticalSplitOptions {
     readonly closeScreen?: boolean;
     /** The opponent creature ids this seat may see (public identities only); read by close screens only. */
     readonly opponentCreatureIds?: readonly number[];
+    /** Main stacks reserved by the support planner. The remaining funded slots stay available to other units. */
+    readonly unsplittableUnitIds?: ReadonlySet<string>;
 }
 
 export interface ITacticalSplitPlan {
@@ -175,6 +177,7 @@ export function planTacticalStackSplits(
     }
     const splittable = (unit: ITacticalSplitUnit): boolean =>
         !unit.summoned &&
+        !options.unsplittableUnitIds?.has(unit.id) &&
         Number.isSafeInteger(unit.amount) &&
         unit.amount > 1 &&
         identityCounts.get(unit.identity) === 1;

@@ -565,6 +565,8 @@ describe("v0.8+A19 production profile", () => {
             "healer-support-setup",
             "wandering-mage-support",
             "satyr-contact-support",
+            "satyr-helping-hand-targets",
+            "satyr-helping-hand-placement",
             "unit-support-adapter",
             "gravechain-coverage",
             "last-fuse-trades",

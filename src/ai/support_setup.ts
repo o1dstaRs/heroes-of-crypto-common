@@ -6,6 +6,7 @@ import {
 import { planA19HealerSplits, type A19HealerSplitMode, type A19SupportSplitPlan } from "./healer_support_setup";
 import { planA19WanderingMageSplits } from "./wandering_mage_support";
 import { creatureIdForName, creatureInfo } from "./setup/creature_score";
+import { isLevelOneMelee } from "./satyr_helping_hand";
 
 export const A19_UNIT_SUPPORT_POLICY = Object.freeze({
     id: "a19-unit-support-v1" as const,
@@ -49,6 +50,18 @@ export function planA19SupportSplits(
     options: ITacticalSplitOptions = {},
 ): A19SupportSplitPlan[] {
     const living = units.filter((unit) => unit.amount > 0);
+    if (living.some((unit) => !unit.summoned && unit.amount > 1 && isLevelOneMelee(unit.level, unit.attackType))) {
+        const satyrs = living.filter((unit) => unit.identity === "Satyr:2" && !unit.summoned);
+        if (satyrs.length) {
+            options = {
+                ...options,
+                unsplittableUnitIds: new Set([
+                    ...(options.unsplittableUnitIds ?? []),
+                    ...satyrs.map((unit) => unit.id),
+                ]),
+            };
+        }
+    }
     const incumbent = planA19WanderingMageSplits(units, maximumStacks, options);
     const healer = living.filter((unit) => unit.identity === "Healer:2");
     if (

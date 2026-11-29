@@ -10,10 +10,10 @@ it("separates cached outcomes from newly executed recovery work", () => {
         cohorts: [{ cohort: "ranked-draft", games: 4032 }],
         rankings: {},
     });
-    expect(html).toContain("1,962 original families (3,924 fights) were reused unchanged");
-    expect(html).toContain("54 missing fixed families (108 fights)");
+    const details = html.slice(html.indexOf('<details id="execution"'));
+    expect(details).toContain("reused 1,962 original families (3,924 fights)");
+    expect(details).toContain("reran 54 missing families (108 fights)");
     expect(html).toContain("Recovery wall time");
-    expect(html).toContain("Executed this pass");
     expect(html).not.toContain("67.200 fights/s");
     expect(html).not.toContain("Total throughput");
 });
@@ -26,7 +26,8 @@ it("does not label the learning collector as unchanged combined-default play", (
         },
         rankings: {},
     });
-    expect(html).toContain("exploration enabled");
-    expect(html).toContain("registered draft and formation exploration");
+    expect(html).toContain(
+        "Learning capture randomizes legal draft offers and deduplicated free-formation reflections at 20%",
+    );
     expect(html).not.toContain("these games measure the user's selected combined default");
 });

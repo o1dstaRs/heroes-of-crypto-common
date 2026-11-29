@@ -239,6 +239,7 @@ const augmentImageToken = (kind: string): string => {
     if (normalized.includes("might")) return "might_augment_256";
     if (normalized.includes("sniper")) return "sniper_augment_256";
     if (normalized.includes("movement")) return "movement_augment_256";
+    if (normalized.includes("empower")) return "empower_augment_256";
     return "board_augment_256";
 };
 
@@ -455,7 +456,14 @@ const dataUri = (path: string): string | null => {
     if (!existsSync(path)) return null;
     const extension = extname(path).toLowerCase();
     const mime = extension === ".svg" ? "image/svg+xml" : extension === ".png" ? "image/png" : "image/webp";
-    return `data:${mime};base64,${readFileSync(path).toString("base64")}`;
+    try {
+        return `data:${mime};base64,${readFileSync(path).toString("base64")}`;
+    } catch (error) {
+        // An online-only macOS file can exist without being readable in a headless process.
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT" || code === "EDEADLK") return null;
+        throw new Error(`Could not embed report image ${path}`, { cause: error });
+    }
 };
 
 const firstDataUri = (paths: readonly string[]): string | null => {
@@ -489,6 +497,9 @@ const assetCandidates = (
     ];
     if (category === "units") {
         return [resolve(root, "site/public/assets/images/units/units", `${token}.webp`), ...gameImages([token])];
+    }
+    if (category === "synergies") {
+        return [resolve(root, "site/public/assets/images/synergies", `${token}.webp`), ...gameImages([token])];
     }
     if (category === "artifactsT1" || category === "artifactsT2") {
         const names = [
@@ -706,19 +717,21 @@ const renderExecutionTiming = (summary: UnknownRecord): string => {
         .join("");
     const processes = countValue(sharding, ["processes"]);
     const workers = countValue(sharding, ["workersPerProcess"]);
-    const layout =
-        processes && workers
-            ? `${processes} processes × ${workers} workers`
-            : textValue(provenance, ["concurrency"], "Unknown");
-    return `<section id="execution" data-report-section aria-labelledby="execution-title">
-    <div class="section-head"><div><p class="eyebrow">Measured on this run</p><h2 id="execution-title">${recovery ? "Recovery pass timing" : "Execution time"}</h2></div><p>${recovery ? "This pass combines saved-record reads with execution of missing cases; its elapsed time is not the simulation time for the complete bank. " : "Simulation wall time includes process startup and scheduling. "}Cohort spans overlap; accumulated process time sums concurrent shard durations and is not CPU time.</p></div>
-    <div class="hero-stats" style="width:100%;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:18px">
-      <div class="hero-stat"><strong>${formatDuration(wallSeconds)}</strong><span>${recovery ? "Recovery wall time" : "Simulation wall time"}</span></div>
-      <div class="hero-stat"><strong>${recovery ? `${formatInteger(recovery.executedPairs * 2)} fights` : throughput}</strong><span>${recovery ? "Executed this pass" : "Total throughput"}</span></div>
-      <div class="hero-stat"><strong>${escapeHtml(layout)}</strong><span>Execution layout</span></div>
-    </div>
-    <div class="table-wrap"><table><thead><tr><th>Cohort</th><th>Fights</th><th>First start to last finish</th><th>Accumulated process time</th></tr></thead><tbody>${rows}</tbody></table></div>
-    </section>`;
+    const portability = asRecord(sharding.portability);
+    const hosts = Array.isArray(portability.workers)
+        ? portability.workers.map((entry) => textValue(asRecord(entry), ["name"])).filter(Boolean)
+        : [];
+    const layout = hosts.length
+        ? hosts.join(" + ")
+        : processes && workers
+          ? `${processes} processes × ${workers} workers`
+          : textValue(provenance, ["concurrency"], "Unknown");
+    const detail = recovery
+        ? `${formatInteger(recovery.executedPairs * 2)} fights executed during recovery`
+        : throughput;
+    return `<h3>${recovery ? "Recovery pass timing" : "Execution timing"}</h3>
+    <p class="method-note">${recovery ? "Recovery time includes reading saved records and simulating missing fights. " : "Wall time includes process startup and scheduling. "}${escapeHtml(detail)} · ${escapeHtml(layout)}. Cohort spans overlap. Total process time adds the elapsed time of each shard.</p>
+    <div class="table-wrap"><table class="timing-table"><thead><tr><th>Cohort</th><th>Fights</th><th>Elapsed span</th><th>Total process time</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 };
 
 /**
@@ -729,8 +742,11 @@ export function renderAiMetaReport(summaryValue: unknown, options: IRenderAiMeta
     const summary = asRecord(summaryValue);
     const recovery = executionRecovery(summary);
     const rows = normalizeRows(summary);
-    const studyProfile = String(asRecord(asRecord(summary.provenance).fightProfile).studyProfile);
-    const searchProfile = asRecord(asRecord(asRecord(summary.provenance).fightProfile).search);
+    const provenanceRecord = asRecord(summary.provenance);
+    const fightProfile = asRecord(provenanceRecord.fightProfile);
+    const studyProfile = String(fightProfile.studyProfile);
+    const searchProfile = asRecord(fightProfile.search);
+    const zigSearch = fightProfile.searchBackend === "verified-zig-deepening";
     const complementaryR2 = searchProfile.rollouts === 2 && searchProfile.chanceSampling === "actor-antithetic";
     const nativeStudy = studyProfile === "premium-ranked-current-v1";
     const premiumStudy = [
@@ -766,30 +782,32 @@ export function renderAiMetaReport(summaryValue: unknown, options: IRenderAiMeta
     const root = options.repositoryRoot ? resolve(options.repositoryRoot) : DEFAULT_REPOSITORY_ROOT;
     const { assets, portraits } = embedReportImages(root, rows, options.imagesDirectory ?? process.env.HOC_IMAGES_LOC);
     const assetMap = Object.fromEntries(assets.map((asset) => [asset.id, asset.uri]));
-    const logo =
-        firstDataUri([resolve(root, "game/core/images/logo_hoc.webp")]) ??
-        assetMap.unknown_creature_512 ??
-        placeholderUri("HoC");
+    const logo = dataUri(resolve(root, "game/core/images/logo_hoc.webp"));
     const background = firstDataUri([
         resolve(root, "game/core/images/background_dark.webp"),
         resolve(root, "site/public/assets/images/background_dark_old.webp"),
     ]);
     const title = options.title?.trim() || "AI Meta Performance Report";
     const schemaVersion = textValue(summary, ["schemaVersion"], "unknown");
-    const provenanceRecord = asRecord(summary.provenance);
     const fightVersion = textValue(provenanceRecord, ["fightVersion", "aiVersion"], "unknown");
-    const fightProfile = asRecord(provenanceRecord.fightProfile);
     const candidateId = textValue(fightProfile, ["candidateId"]);
     const fightIdentity = candidateId ? `${fightVersion} + ${candidateId.toUpperCase()}` : fightVersion;
     const horizon = finiteNumber(searchProfile, ["horizon"]);
     const rollouts = finiteNumber(searchProfile, ["rollouts"]);
-    const searchIdentity = [horizon === null ? "" : `H${horizon}`, rollouts === null ? "" : `R${rollouts}`]
-        .filter(Boolean)
-        .join(" / ");
+    const searchIdentity = zigSearch
+        ? "Zig deepening"
+        : [horizon === null ? "" : `H${horizon}`, rollouts === null ? "" : `R${rollouts}`].filter(Boolean).join(" / ");
     const generatedAt = textValue(summary, ["generatedAt"], "Not reported");
     const totalGames = cohorts.reduce((sum, cohort) => sum + (cohort.games ?? 0), 0);
     const partialRun = summary.complete !== undefined && summary.complete !== true;
     const provenanceMaps = Array.isArray(provenanceRecord.maps) ? provenanceRecord.maps.map(String) : [];
+    const reportScope = [
+        totalGames ? `${formatInteger(totalGames)} simulated fights` : "Simulated battles",
+        cohorts.length ? `${cohorts.length} ${cohorts.length === 1 ? "cohort" : "cohorts"}` : "",
+        zigSearch ? "Zig search" : "",
+    ]
+        .filter(Boolean)
+        .join(" · ");
     const hasWaterData =
         rows.some((row) => row.map === "2") ||
         cohorts.some((cohort) => (cohort.mapGames["2"] ?? 0) > 0) ||
@@ -835,13 +853,12 @@ export function renderAiMetaReport(summaryValue: unknown, options: IRenderAiMeta
     };
     const heroStyle = background ? ` style="--hero-image:url('${background}')"` : "";
     const sectionNavigationHtml = [
-        ...(executionTimingHtml ? [{ id: "execution", label: "Timing" }] : []),
-        { id: "overview", label: "Overview" },
+        { id: "overview", label: "Leaders" },
         { id: "rankings", label: "Rankings" },
         { id: "patterns", label: "Patterns" },
-        ...(summary.doctrines ? [{ id: "doctrines", label: "Doctrines" }] : []),
         ...(interactions ? [{ id: "interactions", label: "Co-play" }] : []),
         { id: "full-rankings", label: "Full table" },
+        ...(summary.doctrines ? [{ id: "doctrines", label: "Doctrines" }] : []),
         { id: "method", label: "Method" },
     ]
         .map(
@@ -973,51 +990,36 @@ body{overflow-x:clip;background:radial-gradient(circle at 50% -12%,rgba(255,143,
 .leader:hover .leader-art .portrait img.portrait__blur{transform:scale(1.2)}
 @media(max-width:720px){.forest-label .portrait{width:36px;height:36px}}
 @media(max-width:460px){.forest-label .portrait{width:29px;height:29px}}
+.hero-inner{display:flex;align-items:center;gap:16px;padding:18px 0}
+.report-logo{flex:none;width:48px;height:48px;object-fit:contain}
+.hero h1{margin:0 0 4px;font-size:clamp(1.45rem,3vw,2.15rem);letter-spacing:0}
+.subtitle{margin:0;font-size:.84rem}
+.report-main{padding-top:16px}
+.sticky-filter{margin-bottom:20px}
+.sticky-filter>.report-jumps{margin-bottom:8px}
+#overview .section-head{margin-top:24px;padding-bottom:10px}
+#overview .section-head h2{font-size:clamp(1.5rem,2.5vw,2rem)}
+@media(min-width:1240px){.leaders{grid-template-columns:repeat(6,minmax(0,1fr))}}
+.run-details{margin-bottom:12px}
+.run-details>summary{cursor:pointer;color:var(--gold2);font-weight:750}
+.run-details h3{margin-top:20px}
+.method-note{margin:12px 0;color:var(--muted);line-height:1.5}
+.timing-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.timing-table th,.timing-table td{padding:8px 10px;border-bottom:1px solid rgba(205,160,120,.2);text-align:left}
+@media(max-width:720px){.hero-inner{gap:12px;padding:14px 0}.report-logo{width:38px;height:38px}.run-meta{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style>
 </head>
 <body>
 <header id="report-top" class="hero"${heroStyle}>
   <div class="shell hero-inner">
+    ${logo ? `<img class="report-logo" src="${logo}" alt="Heroes of Crypto" width="48" height="48">` : ""}
     <div>
-      <div class="brand"><img src="${logo}" alt=""><span>Heroes of Crypto · Simulation intelligence</span></div>
-      <p class="eyebrow">Non-mirrored cohort analysis</p>
       <h1>${escapeHtml(title)}</h1>
-      <p class="subtitle">Units, exact active synergies, artifacts, and augment loadouts ranked by draw-aware score rate—with uncertainty and selection frequency kept visible.</p>
-      ${renderRunMetadata(summary)}
-    </div>
-    <div class="hero-stats" aria-label="Report summary">
-      <div class="hero-stat"><strong>${escapeHtml(fightIdentity)}</strong><span>Fight AI${searchIdentity ? `<br>${escapeHtml(searchIdentity)} search` : ""}${fightProfile.draftModelId ? "<br>Locked v0.9 draft" : ""}</span></div>
-      <div class="hero-stat"><strong>${formatInteger(cohorts.length)}</strong><span>Cohorts</span></div>
-      <div class="hero-stat"><strong>${formatInteger(rows.length)}</strong><span>Ranking rows</span></div>
-      <div class="hero-stat"><strong>${totalGames ? formatInteger(totalGames) : "—"}</strong><span>Reported games</span></div>
+      <p class="subtitle">${escapeHtml(reportScope)}</p>
     </div>
   </div>
 </header>
 <main class="shell report-main">
-  ${
-      fightVersion === "v0.8" && fightProfile.draftModelId
-          ? `<aside class="notice" aria-label="Combined draft and combat profile"><div class="notice-mark">i</div><div><h2>Locked v0.9 draft + A19 combat${studyProfile === "premium-ranked-v4" ? " · exploration enabled" : ""}</h2><p>Draft checkpoint: ${escapeHtml(textValue(fightProfile, ["draftModelId"]))}. Combat uses the recorded v0.8 + A19 search and placement profile. ${studyProfile === "premium-ranked-v4" ? "This learning collection adds registered draft and formation exploration to that anchor. It does not measure unchanged default-policy play." : "Native v0.9 combat is a separate research profile; these games measure the user's selected combined default."}</p></div></aside>`
-          : ""
-  }
-  ${
-      recovery
-          ? `<aside class="notice" aria-label="Recovery provenance"><div class="notice-mark">i</div><div><h2>Fixed-case recovery with saved records</h2><p>${formatInteger(recovery.reusedPairs)} original families (${formatInteger(recovery.reusedPairs * 2)} fights) were reused unchanged. Only ${formatInteger(recovery.executedPairs)} missing fixed families (${formatInteger(recovery.executedPairs * 2)} fights) were executed in this pass. The timings include cache reads and must not be reported as full-bank simulation throughput. Per-family original source and record hashes remain in the recovery manifest.</p></div></aside>`
-          : ""
-  }
-  ${
-      fightVersion === "v0.9" && fightProfile.combatModelPromoted === false
-          ? `<aside class="notice" aria-label="Native v0.9 profile"><div class="notice-mark">i</div><div><h2>Native v0.9 · locked V3 draft</h2><p>The user selected native v0.9 draft and combat. The draft uses ${escapeHtml(textValue(fightProfile, ["draftModelId"], "the recorded checkpoint"))}. The embedded combat model is anchor-only and untrained: native v0.8 decisions run through v0.9, with no A19 rollout search. This run measures that exact profile.</p></div></aside>`
-          : ""
-  }
-  ${
-      complementaryR2
-          ? '<aside class="notice" aria-label="Complementary R2 adoption"><div class="notice-mark">i</div><div><h2>Default AI: H64 / complementary R2</h2><p>This policy was adopted by user instruction with strength uncertainty accepted. The earlier 6,000-game offline comparison scored 48.91% against R4 (95% interval 47.33–50.50%); it did not establish the 48% non-inferiority floor. Its 37.86% time reduction was measured on a separate fight workload. The timings below measure this cohort run directly.</p></div></aside>'
-          : ""
-  }
-  <aside class="notice" aria-label="Interpretation caveat">
-    <div class="notice-mark">!</div>
-    <div><h2>${nativeStudy ? "Current policy · observational evidence" : premiumStudy ? "Premium coverage study · exploratory evidence" : "Controlled strength and associative composition"}</h2><p>${nativeStudy ? "Ranked-draft uses current server draft decisions and native funded setup, splits, spellbooks, formations and barrels. Default decisions are deterministic; doctrines are independently uniform. Prescribed-army cohorts bypass drafting and assign synthetic artifacts. Upgrade rows use the purchases actually applied in each physical seat. All charts are composition-confounded associations, not randomized effects or improvements over another AI. Full A19 deterministic combat uses the v0.8 engine label. No model is fitted or promoted. " : premiumStudy ? premiumSetupNotice + augmentDomainNotice + learningNotice + "Ranked draft artifacts are retained from visible offers; these artifact charts use synthetic setup exploration, not the draft decision table. Missing chart rows must not be read as zero strength. Augment exploration spans the actual 5/6/7-point doctrine budgets. Unit and synergy results are composition-confounded associations; no Premium advisor has been fitted or evaluated. This coverage pilot does not establish counter-pick gains or optimal formations. Premium charts use conservative family-bounded 95% intervals instead of the legacy summary variance intervals." : "Artifact and augment score rates use the policy's 20% uniform exploration assignments, breaking the link between a strong army and its usual item choice. Synergy rows instead track exact faction, choice, and active level under the deployed deterministic setup policy; they remain composition-confounded associations, not randomized causal effects. Augment plans are the causal unit; individual levels remain compositional diagnostics."}</p></div>
-  </aside>
   ${
       partialRun
           ? '<aside class="notice non-live-notice" aria-label="Partial-run notice"><div class="notice-mark">!</div><div><h2>Partial run — diagnostic only</h2><p>This report contains only the completed cohorts present in its source summary. Do not treat it as the requested all-cohort balance result.</p></div></aside>'
@@ -1035,13 +1037,12 @@ body{overflow-x:clip;background:radial-gradient(circle at 50% -12%,rgba(255,143,
           : ""
   }
   <div class="sticky-filter" aria-label="Report controls">
-    <div class="command-deck"><div class="command-deck-label"><span>Report navigator</span><a href="#report-top">Top</a></div><nav class="report-jumps" aria-label="Jump to report section">${sectionNavigationHtml}</nav></div>
+    <nav class="report-jumps" aria-label="Jump to report section">${sectionNavigationHtml}</nav>
     <div class="filter-row"><nav class="cohort-tabs" id="cohort-tabs" aria-label="Filter report by cohort"></nav><label class="map-picker" for="map-filter"><span>Map</span><select class="map-filter" id="map-filter" aria-label="Filter report by map"></select></label><div class="filter-coverage" id="filter-coverage" aria-live="polite"></div></div>
   </div>
 
-  ${executionTimingHtml}
   <section id="overview" data-report-section aria-labelledby="leaders-title">
-    <div class="section-head"><div><p class="eyebrow">At a glance</p><h2 id="leaders-title">Category leaders</h2></div><p>Highest observed draw-aware score rate in the selected cohort and map set. Treat close results as a tier rather than a proven unique winner: confidence intervals can overlap, synergy rows inherit roster composition, ${premiumStudy ? "and augment plans must be compared within their doctrine budget." : "and the augment-plan view compares 96 candidates."}</p></div>
+    <div class="section-head"><h2 id="leaders-title">Category leaders</h2><p>Highest observed scores for the selected cohort and maps. Draws count as half a win.</p></div>
     <div class="leaders" id="leaders"></div>
   </section>
 
@@ -1088,11 +1089,27 @@ body{overflow-x:clip;background:radial-gradient(circle at 50% -12%,rgba(255,143,
           : ""
   }
   <section id="method" data-report-section aria-labelledby="method-title">
-    <div class="section-head"><div><p class="eyebrow">Reproducibility</p><h2 id="method-title">Method and provenance</h2></div><p>Keep these identifiers with screenshots or exported conclusions so the result remains traceable.</p></div>
-    <div class="details-grid">
-      <article class="details-card"><h3>Run provenance</h3><dl class="provenance">${provenanceHtml}</dl></article>
-      <article class="details-card"><h3>Cohort definitions</h3><div class="cohort-notes">${cohortDescriptionHtml}</div></article>
-    </div>
+    <div class="section-head"><h2 id="method-title">Method and provenance</h2></div>
+    <details class="details-card run-details">
+      <summary>How to read these results</summary>
+      <h3>${nativeStudy ? "Current policy · observational evidence" : premiumStudy ? "Premium coverage study · exploratory evidence" : "Controlled strength and associative composition"}</h3>
+      <p class="method-note">${nativeStudy ? "Ranked Draft uses the server’s draft decisions and setup rules. Prescribed-army cohorts start from assigned rosters and artifacts. Upgrade rows track the purchases made in each seat. Scores are composition-confounded associations from simulated fights." : premiumStudy ? premiumSetupNotice + augmentDomainNotice + learningNotice + "The artifact charts use setup exploration. Augment exploration follows the 5-, 6-, and 7-point doctrine budgets. Unit and synergy scores are composition-confounded associations. Confidence intervals use independent matchup families." : "Artifact and augment plans were assigned using the policy’s 20% uniform exploration. Synergy scores reflect the exact faction, variant, and active level and are composition-confounded associations."}</p>
+      <p class="method-note">Use the confidence intervals to compare close scores. Compare augment plans within the same doctrine budget.</p>
+      ${premiumStudy ? '<p class="method-note">Rows with no sampled fights have no strength estimate.</p>' : ""}
+      <h3>Cohort definitions</h3>
+      <div class="cohort-notes">${cohortDescriptionHtml}</div>
+    </details>
+    <details id="execution" class="details-card run-details">
+      <summary>Run details</summary>
+      <p class="method-note">${escapeHtml(fightIdentity)}${searchIdentity ? ` · ${escapeHtml(searchIdentity)}${zigSearch ? "" : " search"}` : ""}</p>
+      ${fightProfile.draftModelId ? `<p class="method-note">Draft checkpoint ${escapeHtml(textValue(fightProfile, ["draftModelId"]))}.</p>` : ""}
+      ${fightVersion === "v0.9" && fightProfile.combatModelPromoted === false ? '<p class="method-note">This historical profile delegates combat decisions to v0.8 through the v0.9 anchor.</p>' : ""}
+      ${complementaryR2 && !zigSearch ? '<p class="method-note">The prior 6,000-game R2 comparison scored 48.91% against R4 (95% interval 47.33–50.50%) and fell short of establishing the 48% non-inferiority floor. A separate fight workload measured a 37.86% time reduction.</p>' : ""}
+      ${recovery ? `<p class="method-note">Fixed-case recovery reused ${formatInteger(recovery.reusedPairs)} original families (${formatInteger(recovery.reusedPairs * 2)} fights) and reran ${formatInteger(recovery.executedPairs)} missing families (${formatInteger(recovery.executedPairs * 2)} fights). The recovery manifest retains the original sources and hashes.</p>` : ""}
+      ${renderRunMetadata(summary)}
+      ${executionTimingHtml}
+      <h3>Source and settings</h3><dl class="provenance">${provenanceHtml}</dl>
+    </details>
   </section>
   <footer class="footer"><span>Generated ${escapeHtml(generatedAt)}</span><span>Heroes of Crypto · self-contained report · no external assets</span></footer>
 </main>
@@ -1182,7 +1199,13 @@ export function main(argv: readonly string[] = process.argv.slice(2)): void {
           ? `${summaryPath.slice(0, -5)}.html`
           : `${summaryPath}.html`;
     const parsed = JSON.parse(readFileSync(summaryPath, "utf8")) as unknown;
-    const html = renderAiMetaReport(parsed, { repositoryRoot: resolveAiMetaReportRepositoryRoot(summaryPath) });
+    const repositoryRoot = resolveAiMetaReportRepositoryRoot(summaryPath);
+    if (!isRepositoryRoot(repositoryRoot)) {
+        console.warn(
+            "Client artwork checkout unavailable. Set HOC_CLIENT_ROOT to embed the site’s creature portraits.",
+        );
+    }
+    const html = renderAiMetaReport(parsed, { repositoryRoot });
     mkdirSync(dirname(outputPath), { recursive: true });
     writeFileSync(outputPath, html);
     console.log(`AI meta report -> ${outputPath}`);

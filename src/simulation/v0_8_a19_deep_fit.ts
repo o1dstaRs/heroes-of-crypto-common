@@ -12,6 +12,7 @@
 import type { IDecisionContext } from "../ai";
 import type { GameAction } from "../engine/actions";
 import type { Unit } from "../units/unit";
+import { a19SupportReserveMs, finishA19SupportDecision } from "./a19_support";
 import type { ILookaheadDeps } from "./lookahead";
 import type { ISearchMatchInfo, SearchDriver } from "./search_driver";
 import { createV08A19SearchDriver } from "./v0_8_a19_search";
@@ -78,12 +79,25 @@ export class V08A19DeepFitSearchDriver {
         rootDecisionContext?: IDecisionContext,
     ): GameAction[] {
         const startedAt = this.now();
+        const finish = (actions: GameAction[]) =>
+            finishA19SupportDecision(
+                this.stock,
+                unit,
+                version,
+                actions,
+                rootDecisionContext,
+                this.offline ? undefined : startedAt + V08_A19_DEEP_FIT.thinkMs,
+            );
         const stock = this.stock.chooseDecisionWithinBudget(unit, version, incumbent, rootDecisionContext, {});
         this.statistics.decisions += 1;
         const budget = V08_A19_DEEP_FIT.rolloutTurnBudget;
-        if (stock.rolloutTurns * (1 + V08_A19_DEEP_FIT.predictedDeepToStockRatio) > budget) return stock.actions;
-        const remainingMs = V08_A19_DEEP_FIT.thinkMs - (this.now() - startedAt);
-        if (!this.offline && remainingMs <= 0) return stock.actions;
+        if (stock.rolloutTurns * (1 + V08_A19_DEEP_FIT.predictedDeepToStockRatio) > budget)
+            return finish(stock.actions);
+        const reservedMs = this.offline
+            ? 0
+            : a19SupportReserveMs(V08_A19_DEEP_FIT.thinkMs, this.stock, unit, version, rootDecisionContext);
+        const remainingMs = V08_A19_DEEP_FIT.thinkMs - reservedMs - (this.now() - startedAt);
+        if (!this.offline && remainingMs <= 0) return finish(stock.actions);
         this.statistics.attempted += 1;
         const deep = this.deep.chooseDecisionWithinBudget(unit, version, incumbent, rootDecisionContext, {
             rolloutTurns: budget - stock.rolloutTurns,
@@ -91,10 +105,10 @@ export class V08A19DeepFitSearchDriver {
         });
         if (!deep.withinBudget) {
             this.statistics.overran += 1;
-            return stock.actions;
+            return finish(stock.actions);
         }
         this.statistics.played += 1;
-        return deep.actions;
+        return finish(deep.actions);
     }
     public onFightReady(): void {
         this.stock.onFightReady();
@@ -113,6 +127,7 @@ export function createV08A19DeepFitSearchDriver(
 ): V08A19DeepFitSearchDriver {
     const stock = createV08A19SearchDriver(deps, match, undefined, {
         budgetOverrides: { ...V08_A19_DEEP_FIT.stockBudget, ...V08_A19_DEEP_FIT.waitBudget },
+        deferSupport: true,
     });
     const deep = createV08A19SearchDriver(deps, match, undefined, {
         budgetOverrides: {
@@ -121,7 +136,7 @@ export function createV08A19DeepFitSearchDriver(
             SEARCH_CIRCUIT_BREAKER_MS: String(V08_A19_DEEP_FIT.thinkMs * 30),
             ...V08_A19_DEEP_FIT.waitBudget,
         },
-        supportDeadlineMs: V08_A19_DEEP_FIT.thinkMs,
+        deferSupport: true,
     });
     return new V08A19DeepFitSearchDriver(stock, deep, match.offlineDeterministicWork === true);
 }

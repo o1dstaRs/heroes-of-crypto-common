@@ -15,10 +15,14 @@ import {
     a19CandidateEndCells,
     a19IsPlainContactMove,
     applyA19KeepAttack,
+    preferA19ShooterPin,
     type IA19KeepAttackRules,
 } from "../../src/ai/keep_attack";
 import type { GameAction } from "../../src/engine/actions";
+import { FightStateManager } from "../../src/fights/fight_state_manager";
 import { PBTypes } from "../../src/generated/protobuf/v1/types";
+import { SearchDriver } from "../../src/simulation/search_driver";
+import { withScopedAIEnvironment } from "../../src/simulation/v0_8_a13_search";
 import { createCombatTestContext, createTestUnit, placeUnit } from "../helpers/combat";
 
 const LEFT = PBTypes.TeamVals.LEFT,
@@ -39,6 +43,97 @@ function board(attackType = PBTypes.AttackVals.MELEE) {
     ];
     return { ...combat, unit, enemy, id, moveTo, attack };
 }
+
+test("a tied melee attack can also pin an enemy shooter before its turn", () => {
+    const b = board();
+    const fightProperties = FightStateManager.getInstance().getFightProperties();
+    const shooter = createTestUnit({ team: RIGHT, attackType: PBTypes.AttackVals.RANGE, rangeShots: 5 });
+    placeUnit(b.grid, b.unitsHolder, shooter, { x: 8, y: 9 });
+    const pin: GameAction[] = [
+        b.moveTo(7, 8),
+        { type: "melee_attack", attackerId: b.id, targetId: b.enemy.getId(), attackFrom: { x: 7, y: 8 } },
+    ];
+    const candidates = [[], b.attack, pin, [b.moveTo(7, 8)]].map((actions) => ({ actions }));
+    const context = { ...b, fightProperties };
+    expect(preferA19ShooterPin(b.unit, context, candidates, [0, 1, 1, 1], [0, 1, 2, 3], 1)).toBe(2);
+    expect(preferA19ShooterPin(b.unit, context, candidates, [0, 1, 0.95, 1], [0, 1, 2, 3], 1)).toBe(1);
+    expect(preferA19ShooterPin(b.unit, context, candidates, [0, 1, -Infinity, 1], [0, 1, 2, 3], 1)).toBe(1);
+    expect(preferA19ShooterPin(b.unit, context, candidates, [0, 0.5, 0.5, 0.5], [0, 1, 2, 3], 1)).toBe(1);
+    expect(preferA19ShooterPin(b.unit, context, candidates, [0, 1, 1, 1], [0, 1, 3], 1)).toBe(1);
+    fightProperties.addAlreadyMadeTurn(RIGHT, shooter.getId());
+    expect(preferA19ShooterPin(b.unit, context, candidates, [0, 1, 1, 1], [0, 1, 2, 3], 1)).toBe(1);
+});
+
+test("a tie does not give extra credit for a shot an ally has already blocked", () => {
+    const b = board();
+    const shooter = createTestUnit({ team: RIGHT, attackType: PBTypes.AttackVals.RANGE, rangeShots: 5 });
+    placeUnit(b.grid, b.unitsHolder, shooter, { x: 8, y: 9 });
+    placeUnit(b.grid, b.unitsHolder, createTestUnit({ team: LEFT }), { x: 8, y: 10 });
+    const pin: GameAction[] = [
+        b.moveTo(7, 8),
+        { type: "melee_attack", attackerId: b.id, targetId: b.enemy.getId(), attackFrom: { x: 7, y: 8 } },
+    ];
+    const context = { ...b, fightProperties: FightStateManager.getInstance().getFightProperties() };
+    const candidates = [[], b.attack, pin].map((actions) => ({ actions }));
+    expect(preferA19ShooterPin(b.unit, context, candidates, [0, 1, 1], [0, 1, 2], 1)).toBe(1);
+});
+
+test("the final material tie-break preserves a pin selected by A19 search", () => {
+    const b = board();
+    const shooter = createTestUnit({ team: RIGHT, attackType: PBTypes.AttackVals.RANGE, rangeShots: 5 });
+    placeUnit(b.grid, b.unitsHolder, shooter, { x: 8, y: 9 });
+    const context = {
+        ...b,
+        matrix: b.grid.getMatrix(),
+        fightProperties: FightStateManager.getInstance().getFightProperties(),
+    };
+    const incumbent: GameAction[] = [{ type: "defend_turn", unitId: b.id }];
+    const pin: GameAction[] = [
+        b.moveTo(7, 8),
+        { type: "melee_attack", attackerId: b.id, targetId: b.enemy.getId(), attackFrom: { x: 7, y: 8 } },
+    ];
+    const choose = (enabled: "0" | "1", rolloutCount = 16) =>
+        withScopedAIEnvironment(
+            {
+                V07_SEARCH: "1",
+                SEARCH_VERSIONS: "v0.8",
+                SEARCH_A19_MATERIAL_ARBITRATION: "ties",
+                SEARCH_A19_PREFER_SHOOTER_PIN: enabled,
+            },
+            () => {
+                const driver = new SearchDriver(context as ConstructorParameters<typeof SearchDriver>[0]);
+                const search = driver as unknown as {
+                    chooseSearchDecision(): GameAction[];
+                    a19MaterialEvidence: {
+                        unitId: string;
+                        candidates: { actions: GameAction[] }[];
+                        means: number[];
+                        materials: number[];
+                        rolloutCount: number;
+                    };
+                };
+                search.chooseSearchDecision = () => {
+                    search.a19MaterialEvidence = {
+                        unitId: b.id,
+                        candidates: [incumbent, b.attack, pin].map((actions) => ({ actions })),
+                        means: [0, 1, 1],
+                        materials: [0.4, 0.9, 0.7],
+                        rolloutCount,
+                    };
+                    return pin;
+                };
+                return driver.chooseDecision(
+                    b.unit,
+                    "v0.8",
+                    incumbent,
+                    context as Parameters<SearchDriver["chooseDecision"]>[3],
+                );
+            },
+        );
+    expect(choose("0")).toEqual(b.attack);
+    expect(choose("1", 2)).toEqual(b.attack);
+    expect(choose("1")).toEqual(pin);
+});
 
 describe("a19-keep-attack-v1", () => {
     test("end cells follow the move path and the cell an attack is made from", () => {

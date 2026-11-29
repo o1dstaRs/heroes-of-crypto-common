@@ -43,6 +43,7 @@ import { getDistance, type XY } from "../../utils/math";
 import { auraCoverageScore, planAuraMove } from "../ai";
 import type { IAIStrategy, IDecisionContext, IPlacementContext } from "../ai_strategy";
 import { decisionPathSource, type IReadonlyWeightedRoute } from "../decision_path_catalog";
+import { isSatyrHelpingHandRecipient, satyrHelpingHandContactSoon } from "../satyr_helping_hand";
 import { byFootprintAreaLargestFirst, otherTeam, StrategyV0_1 } from "./v0_1";
 
 const isAdjacent = (a: XY, b: XY): boolean => Math.abs(a.x - b.x) <= 1 && Math.abs(a.y - b.y) <= 1;
@@ -268,8 +269,7 @@ export class StrategyV0_2 extends StrategyV0_1 {
      * MAGIC unit casting (Healer, Satyr), restoring the live server's runAiBuffOrHeal that the port
      * dropped. Picks the highest-value beneficial cast and emits it; undefined when nothing is worth
      * casting (caller falls back to melee). Requested heuristics:
-     *  - Satyr "Helping Hand" (HP + armor) → the most numerous LEVEL-1 ally (Fairy/Peasant/…); a big
-     *    cheap stack benefits most. Only when a fight is imminent (timed buff won't expire unused).
+     *  - Satyr "Helping Hand" (HP + armor) → the most numerous level-1 melee ally near contact.
      *  - Satyr "Summon Wolves" → preferred instead when our ranged army out-guns theirs: spawn bodies
      *    and let the enemy come onto our shots.
      *  - Healer → heal the most-wounded ally (Mass Heal when several are hurt).
@@ -390,17 +390,26 @@ export class StrategyV0_2 extends StrategyV0_1 {
                             target = a;
                         }
                     }
+                } else if (spell.getName() === "Helping Hand") {
+                    // Reach is measured from the recipient. Satyr can cast from behind the army.
+                    for (const a of candidates) {
+                        const weight = a.getAmountAlive() * 10;
+                        if (
+                            weight > value &&
+                            isSatyrHelpingHandRecipient(a) &&
+                            satyrHelpingHandContactSoon(a, enemies) &&
+                            canCast(spell, a)
+                        ) {
+                            value = weight;
+                            target = a;
+                        }
+                    }
                 } else if (fightingSoon) {
-                    // Buff (Helping Hand / Blessing / …): the most numerous LEVEL-1 stack benefits most.
-                    const helpingHand = spell.getName() === "Helping Hand";
                     for (const a of candidates) {
                         if (a.hasBuffActive(spell.getName())) {
                             continue;
                         }
-                        if (helpingHand && a.getLevel() !== PBTypes.UnitLevelVals.FIRST) {
-                            continue;
-                        }
-                        const c = helpingHand ? a.getAmountAlive() * 10 : meleeThreat(a);
+                        const c = meleeThreat(a);
                         if (c > value) {
                             value = c;
                             target = a;

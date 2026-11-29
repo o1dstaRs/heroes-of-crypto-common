@@ -4,6 +4,9 @@ import { AbilityFactory } from "../../src/abilities/ability_factory";
 import { getAIStrategy } from "../../src/ai";
 import type { IDecisionContext } from "../../src/ai/ai_strategy";
 import { enumerateCandidates } from "../../src/ai/candidates";
+import { protectSatyrHelpingHandPlacement } from "../../src/ai/placement/satyr_helping_hand";
+import { planA19SupportSplits } from "../../src/ai/support_setup";
+import { planTacticalStackSplits, tacticalSplitUnitFromUnit } from "../../src/ai/tactical_split_placement";
 import { getCreatureConfig } from "../../src/configuration/config_provider";
 import { EffectFactory } from "../../src/effects/effect_factory";
 import { GameActionEngine } from "../../src/engine/action_engine";
@@ -22,8 +25,9 @@ import {
     chooseA19SatyrContactDecision as chooseSatyrContactDecision,
     observeA19SatyrContact as observeSatyrContact,
 } from "../../src/ai/satyr_contact_support";
-import { attachA19SupportDecision } from "../../src/simulation/a19_support";
+import { a19SupportReserveMs, attachA19SupportDecision } from "../../src/simulation/a19_support";
 import { SearchRollbackError, type SearchDriver } from "../../src/simulation/search_driver";
+import { V08A19DeepFitSearchDriver } from "../../src/simulation/v0_8_a19_deep_fit";
 import { Unit } from "../../src/units/unit";
 import {
     captureDeterministicRandomState,
@@ -196,6 +200,98 @@ describe("production: unqualified Satyr contact policy", () => {
         expect(f.satyr.hasDebuffActive("Helping Hand")).toBe(true);
     });
 
+    for (const [name, faction] of [
+        ["Berserker", "Might"],
+        ["Peasant", "Life"],
+    ] as const) {
+        test(`both selectors use Helping Hand on ${name} from the backline`, () => {
+            const f = fixture();
+            const recipient = f.add(name, faction, 80, { x: 12, y: 7 });
+            const shooter = f.add("Arbalester", "Life", 120, { x: 13, y: 5 });
+            f.add("Pikeman", "Life", 40, { x: 12, y: 4 });
+            f.add(name, faction, 1, { x: 13, y: 8 });
+            f.add("Wolf", "Nature", 50, { x: 12, y: 12 }, LEFT, true);
+            f.add("Squire", "Life", 10, { x: 13, y: 7 }, f.enemyTeam);
+            f.start();
+            f.satyr.setStackPower(5);
+            for (const spell of f.satyr.getSpells()) {
+                if (spell.getName() !== "Helping Hand") while (spell.isRemaining()) f.satyr.useSpell(spell.getName());
+            }
+
+            const help = {
+                type: "cast_spell",
+                casterId: f.satyr.getId(),
+                spellName: "Helping Hand",
+                targetId: recipient.getId(),
+            };
+            const candidates = enumerateCandidates(f.satyr, f.context, []).candidates;
+            expect(candidates.filter((c) => c.spellName === "Helping Hand").map((c) => c.targetId)).toEqual([
+                recipient.getId(),
+            ]);
+            expect(getAIStrategy("v0.2").decideTurn(f.satyr, f.context)[0]).toMatchObject(help);
+            expect(f.choose([{ type: "end_turn", unitId: f.satyr.getId() }]).actions[0]).toMatchObject(help);
+            // Player targeting is still governed by the original spell rules.
+            expect(f.engine.apply({ ...help, type: "cast_spell", targetId: shooter.getId() }).completed).toBe(true);
+        });
+    }
+
+    test("casts on a Peasant in Absorb Penalties range after projecting both outcomes", () => {
+        const f = fixture();
+        const peasant = f.add("Peasant", "Life", 100, { x: 3, y: 7 });
+        f.add("Squire", "Life", 10, { x: 6, y: 7 }, f.enemyTeam);
+        f.start();
+        expect(f.satyr.getBuff("Absorb Penalties Aura")?.getPower()).toBeGreaterThan(0);
+        const before = witness(f);
+        const result = f.choose(f.courage(peasant));
+        expect(result.actions[0]).toMatchObject({
+            type: "cast_spell",
+            spellName: "Helping Hand",
+            targetId: peasant.getId(),
+        });
+        const projections = result.proposals.filter((p) => p.actions === result.actions);
+        expect(projections).toHaveLength(2);
+        expect(projections[0].value).toBeGreaterThan(projections[1].value!);
+        expect(witness(f)).toBe(before);
+    });
+
+    test("protects Peasant while a flyer approaches, before either side can strike", () => {
+        const f = fixture();
+        const peasant = f.add("Peasant", "Life", 100, { x: 4, y: 7 });
+        f.add("Pegasus", "Nature", 3, { x: 14, y: 7 }, f.enemyTeam);
+        f.start();
+        const result = f.choose(f.courage(peasant));
+        expect(result.before?.find((row) => row.id === peasant.getId())).toMatchObject({
+            engaged: false,
+            approaching: true,
+        });
+        expect(result.actions[0]).toMatchObject({
+            type: "cast_spell",
+            spellName: "Helping Hand",
+            targetId: peasant.getId(),
+        });
+    });
+
+    test("saves a premature Helping Hand even when the search selected it and Wolves are spent", () => {
+        const f = fixture();
+        const peasant = f.add("Peasant", "Life", 80, { x: 3, y: 4 });
+        f.add("Squire", "Life", 10, { x: 14, y: 7 }, f.enemyTeam);
+        f.start();
+        for (const spell of f.satyr.getSpells()) {
+            if (spell.getName() === "Summon Wolves") while (spell.isRemaining()) f.satyr.useSpell(spell.getName());
+        }
+        const result = f.choose([
+            { type: "cast_spell", casterId: f.satyr.getId(), spellName: "Helping Hand", targetId: peasant.getId() },
+        ]);
+        expect(result.reason).toBe("save-helping-hand");
+        expect(f.engine.apply(result.actions[0]).completed).toBe(true);
+        expect(
+            f.satyr
+                .getSpells()
+                .find((spell) => spell.getName() === "Helping Hand")
+                ?.isRemaining(),
+        ).toBe(true);
+    });
+
     test("a donor-killing Helping Hand is not selected even with a large engaged beneficiary", () => {
         const f = fixture();
         const ally = f.add("Fairy", "Nature", 100, { x: 4, y: 6 });
@@ -209,6 +305,26 @@ describe("production: unqualified Satyr contact policy", () => {
         );
         expect(help).toBeDefined();
         expect(help!.casterExposure!).toBeGreaterThanOrEqual(help!.casterHp!);
+    });
+
+    test("helps a fast Berserker before slower enemies get another shot at the donor", () => {
+        const f = fixture();
+        const berserker = f.add("Berserker", "Might", 100, { x: 5, y: 8 });
+        const squire = f.add("Squire", "Life", 300, { x: 5, y: 7 }, f.enemyTeam);
+        f.start();
+        f.satyr.setStackPower(5);
+        expect(f.choose(f.courage(berserker)).reason).not.toBe("help-engaged-ally");
+
+        f.deps.fightProperties.restoreAlreadyMadeTurn([
+            { unitId: berserker.getId(), team: LEFT },
+            { unitId: squire.getId(), team: f.enemyTeam },
+        ]);
+        const result = f.choose(f.courage(berserker));
+        expect(result.actions[0]).toMatchObject({
+            type: "cast_spell",
+            spellName: "Helping Hand",
+            targetId: berserker.getId(),
+        });
     });
 
     test("does not replace a real attack with a support spell", () => {
@@ -373,4 +489,97 @@ test("support wrapping resolves a prototype selector again after a temporary sco
     expect(driver.chooseDecision(f.satyr, "v0.9", [], f.context)).toBe(first);
     prototype.chooseDecision = () => next;
     expect(driver.chooseDecision(f.satyr, "v0.9", [], f.context)).toBe(next);
+});
+
+test("budgeted search runs Satyr support once using the winning rung", () => {
+    const f = fixture();
+    const ally = f.add("Berserker", "Might", 60, { x: 8, y: 7 });
+    f.add("Squire", "Life", 10, { x: 9, y: 7 }, f.enemyTeam);
+    f.start();
+    const stockAction = f.courage(ally);
+    const winningAction: GameAction[] = [{ type: "defend_turn", unitId: f.satyr.getId() }];
+    const makeRung = (actions: GameAction[]) => ({
+        appliesTo: () => true,
+        chooseDecision: () => actions,
+        chooseDecisionWithinBudget: () => ({ actions, withinBudget: true, rolloutTurns: 1 }),
+        onFightReady: () => undefined,
+        onMatchEnd: () => undefined,
+    });
+    let captured = 0;
+    const stock = makeRung(stockAction);
+    attachA19SupportDecision(
+        stock as unknown as SearchDriver,
+        {
+            ...f.deps,
+            captureDamageStats: () => {
+                captured += 1;
+                return f.deps.captureDamageStats();
+            },
+        },
+        false,
+        1000,
+        true,
+    );
+    const deepFit = new V08A19DeepFitSearchDriver(stock, makeRung(winningAction), false);
+    expect(stock.chooseDecision()).toBe(stockAction);
+    expect(a19SupportReserveMs(3900, stock, f.satyr, "v0.8", f.context)).toBeGreaterThan(0);
+    expect(deepFit.chooseDecision(f.satyr, "v0.8", [], f.context)[0]).toMatchObject({
+        type: "cast_spell",
+        spellName: "Helping Hand",
+        targetId: ally.getId(),
+    });
+    expect(deepFit.statistics.played).toBe(1);
+    expect(captured).toBe(1);
+});
+
+describe("Satyr setup", () => {
+    for (const team of [LEFT, RIGHT])
+        for (const side of [true, false]) {
+            test(`protects Satyr using legal rear cells, team ${team}, side=${side}`, () => {
+                const f = fixture(team, side);
+                const peasant = f.add("Peasant", "Life", 100, { x: 1, y: 7 });
+                const shooter = f.add("Arbalester", "Life", 150, { x: 0, y: 7 });
+                const units = [f.satyr, peasant, shooter];
+                const incumbent = new Map(units.map((unit) => [unit.getId(), unit.getBaseCell()]));
+                const otherSide = f.add("Berserker", "Might", 1, { x: 0, y: 8 }).getBaseCell();
+                const key = ({ x, y }: XY) => (x << 4) | y;
+                const legalCellHashes = new Set([...incumbent.values(), otherSide].map(key));
+                const context = { team, sideOrientedPlacement: side, legalCellHashes };
+                const final = protectSatyrHelpingHandPlacement(units, context, incumbent);
+                expect(final.get(f.satyr.getId())).toEqual(otherSide);
+                expect(final.get(peasant.getId())).toEqual(incumbent.get(peasant.getId())!);
+                expect(protectSatyrHelpingHandPlacement(units, context, final)).toBe(final);
+
+                legalCellHashes.delete(key(otherSide));
+                const packed = protectSatyrHelpingHandPlacement(units, context, incumbent);
+                expect(packed.get(peasant.getId())).toEqual(incumbent.get(f.satyr.getId())!);
+                expect(packed.get(f.satyr.getId())).toEqual(incumbent.get(peasant.getId())!);
+            });
+        }
+
+    test("keeps the donor whole and uses spare placement slots for other stacks", () => {
+        const f = fixture();
+        const berserker = f.add("Berserker", "Might", 50, { x: 1, y: 7 });
+        const units = [f.satyr, berserker].map(tacticalSplitUnitFromUnit);
+        const control = planTacticalStackSplits(units, 7, { screen: true });
+        const candidate = planA19SupportSplits(units, 7, { screen: true });
+        expect(control).toEqual([{ sourceUnitId: f.satyr.getId(), role: "support", amount: 1 }]);
+        expect(candidate).toEqual([{ sourceUnitId: berserker.getId(), role: "bait", amount: 1 }]);
+    });
+
+    test("leaves a gap for adjacent splash while staying behind the recipient when space allows", () => {
+        const f = fixture();
+        const peasant = f.add("Peasant", "Life", 100, { x: 3, y: 7 });
+        const units = [f.satyr, peasant];
+        const incumbent = new Map(units.map((unit) => [unit.getId(), unit.getBaseCell()]));
+        const safe = { x: 2, y: 9 };
+        const legalCellHashes = new Set([...incumbent.values(), safe].map(({ x, y }) => (x << 4) | y));
+        const placement = protectSatyrHelpingHandPlacement(
+            units,
+            { team: LEFT, sideOrientedPlacement: true, legalCellHashes },
+            incumbent,
+        );
+        expect(placement.get(f.satyr.getId())).toEqual(safe);
+        expect(placement.get(peasant.getId())).toEqual(peasant.getBaseCell());
+    });
 });

@@ -451,7 +451,7 @@ fn spellTurn(c: *ai.Ctx, out: *ai.Decision) bool {
         } else if (cfg.target == st.SpellTarget.ANY_ALLY) {
             var target: ?u8 = null;
             var value: f64 = 0;
-            if (is_heal or fighting_soon) {
+            if (is_heal or fighting_soon or spell == .helping_hand) {
                 for (s.holderOrder()) |k| {
                     const a = &s.units[k];
                     if (!util.livingOf(s, k, team) or (!cfg.self_cast and k == c.ui)) continue;
@@ -460,10 +460,10 @@ fn spellTurn(c: *ai.Ctx, out: *ai.Decision) bool {
                         v = a.max_hp - a.hp;
                     } else {
                         if (applied) |id| if (a.buffs.find(id) != null) continue;
-                        // Helping Hand goes to the most numerous level-1 stack (amount x 10); another buff to the
-                        // biggest melee threat.
+                        // Helping Hand reaches a level-1 melee stack from the backline.
                         if (spell == .helping_hand) {
-                            if (a.level != 1) continue;
+                            if (!util.isHelpingHandRecipient(a) or !helpingHandContactSoon(s, a, opp) or
+                                !spells.canCastSpell(s, c.ui, k, spell, cfg)) continue;
                             v = a.amount_alive * 10;
                         } else v = ai.threat(a);
                     }
@@ -487,6 +487,18 @@ fn spellTurn(c: *ai.Ctx, out: *ai.Decision) bool {
     out.* = .{};
     out.push(.{ .cast_spell = .{ .caster = c.ui, .spell = raw, .target = best_target orelse 0, .has_target = best_target != null, .cell = best_cell orelse .{ .x = 0, .y = 0 }, .has_cell = best_cell != null } });
     return true;
+}
+
+fn helpingHandContactSoon(s: *const State, ally: *const Unit, opponent: u8) bool {
+    const cell = engine.baseCell(ally);
+    for (s.holderOrder()) |k| {
+        const enemy = &s.units[k];
+        if (!util.livingOf(s, k, opponent) or enemy.isHidden()) continue;
+        const distance = ai.cellDistance(cell, engine.baseCell(enemy));
+        if (distance <= @max(engine.getSteps(ally), engine.getSteps(enemy)) + 2 or
+            (enemy.attack_type == AT.RANGE and engine.getRangeShots(enemy) > 0 and distance <= enemy.shot_distance)) return true;
+    }
+    return false;
 }
 
 /// firstSummonableAnchor over getCellsAroundFootprint(caster cells): for every offset inside the summoned body (dx outer,

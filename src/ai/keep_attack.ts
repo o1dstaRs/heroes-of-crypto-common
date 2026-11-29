@@ -15,6 +15,7 @@ import { getFootprintCellsForAnchor } from "../grid/grid_math";
 import type { Unit } from "../units/unit";
 import type { UnitsHolder } from "../units/units_holder";
 import type { XY } from "../utils/math";
+import type { IDecisionContext } from "./ai_strategy";
 
 /** Actions that count as attacking for the keep-attack rules (a cast counts: a caster may cast instead). */
 export const A19_KEEP_ATTACK_ACTION_TYPES: ReadonlySet<string> = new Set([
@@ -58,6 +59,62 @@ export function a19IsPlainContactMove(unit: Unit, actions: readonly GameAction[]
     return a19CandidateEndCells(unit, actions).some((cell) =>
         enemyCells.some((enemy) => Math.max(Math.abs(enemy.x - cell.x), Math.abs(enemy.y - cell.y)) <= 1),
     );
+}
+
+/** Among melee challengers with the maximum rollout score, prefer an attack that also takes away a pending shot. */
+export function preferA19ShooterPin(
+    unit: Unit,
+    context: Pick<IDecisionContext, "attackHandler" | "fightProperties" | "grid" | "unitsHolder">,
+    candidates: readonly { actions: readonly GameAction[] }[],
+    means: readonly number[],
+    eligible: readonly number[],
+    selected: number,
+): number {
+    const { attackHandler, fightProperties, grid, unitsHolder } = context;
+    const score = means[selected];
+    if (!attackHandler || !fightProperties || fightProperties.getCurrentLap() > 2 || score !== 1) {
+        return selected;
+    }
+    const melee = (index: number) => candidates[index].actions.find((action) => action.type === "melee_attack");
+    const chosen = melee(selected);
+    if (!chosen) return selected;
+    const tiedAttacks = eligible.filter(
+        (index) => index > 0 && index !== selected && means[index] === score && melee(index),
+    );
+    if (!tiedAttacks.length) return selected;
+
+    const shooters = [...unitsHolder.getAllUnits().values()]
+        .filter(
+            (enemy) =>
+                enemy.getTeam() !== unit.getTeam() &&
+                !enemy.isDead() &&
+                enemy.isRangeCapable() &&
+                !fightProperties.hasAlreadyMadeTurn(enemy.getId()) &&
+                attackHandler.canLandRangeAttack(enemy, grid.getEnemyAggrMatrixByUnitId(enemy.getId())),
+        )
+        .map((enemy) => ({ id: enemy.getId(), cells: enemy.getCells() }));
+    if (!shooters.length) return selected;
+    const pins = (index: number) => {
+        const end = a19CandidateEndCells(unit, candidates[index].actions);
+        const target = melee(index)?.targetId;
+        return shooters.filter(
+            (shooter) =>
+                shooter.id !== target &&
+                shooter.cells.some((enemy) =>
+                    end.some((cell) => Math.max(Math.abs(cell.x - enemy.x), Math.abs(cell.y - enemy.y)) === 1),
+                ),
+        ).length;
+    };
+    let winner = selected;
+    let mostPins = pins(selected);
+    for (const index of tiedAttacks) {
+        const count = pins(index);
+        if (count > mostPins) {
+            winner = index;
+            mostPins = count;
+        }
+    }
+    return winner;
 }
 
 export interface IA19KeepAttackRules {
