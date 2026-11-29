@@ -20,6 +20,7 @@ import type { UnitsHolder } from "../../units/units_holder";
 import type { XY } from "../../utils/math";
 import type { IAIStrategy, IDecisionContext, IPlacementContext } from "../ai_strategy";
 import { enumerateCandidates, type CandidateKind, type IEnumeratedCandidate } from "../candidates";
+import { decisionFireWalls } from "../decision_fight_state";
 import { protectSatyrHelpingHandPlacement } from "../placement/satyr_helping_hand";
 import { otherTeam } from "./v0_1";
 import { type ICasterRouterPolicy, routeUniversalCasterWithPolicy, V07_CASTER_ROUTER_POLICY } from "./caster_router";
@@ -368,6 +369,7 @@ function enumerateV08BoundaryCandidates(
     context: IDecisionContext,
     decision: GameAction[],
     includeMountainAttacks = false,
+    retainMoveCandidateBeforeCap?: (candidate: IEnumeratedCandidate) => boolean,
 ): readonly IEnumeratedCandidate[] {
     return enumerateCandidates(unit, context, decision, {
         // Bound the direct-policy repair to the same practical candidate census used by live search.
@@ -376,11 +378,52 @@ function enumerateV08BoundaryCandidates(
         maxShotAims: 6,
         maxAreaThrowCells: 4,
         includeMountainAttacks,
+        retainMoveCandidateBeforeCap,
         preserveMeteoriteTargetCoverage: battleMageTargetsEnabled(unit),
         // A rediscovered incumbent attack needs the same kill/damage metadata as generated alternatives so the
         // late finish comparator can improve target selection even when v0.7 already chose to attack.
         enrichIncumbentMetadata: true,
     }).candidates;
+}
+
+function pinLastShooterUnderCowardice(
+    unit: Unit,
+    context: IDecisionContext,
+    decision: GameAction[],
+): GameAction[] | undefined {
+    if (!unit.canMove() || unit.isRangeCapable() || !unit.hasStatusApplied("Cowardice")) return undefined;
+    const enemies = context.unitsHolder.getAllEnemyUnits(unit.getTeam()).filter((enemy) => !enemy.isDead());
+    if (enemies.length !== 1) return undefined;
+    const [enemy] = enemies;
+    if (
+        !enemy.isRangeCapable() ||
+        enemy.getRangeShots() <= 0 ||
+        enemy.hasStatusApplied("Hidden") ||
+        unit.getCumulativeHp() >= enemy.getCumulativeHp() ||
+        decisionFireWalls(context).size() > 0
+    )
+        return undefined;
+
+    const enemyCells = enemy.getCells();
+    if (
+        context.unitsHolder
+            .getAllAllies(unit.getTeam())
+            .some((ally) => !ally.isDead() && context.grid.areCellsAdjacent(ally.getCells(), enemyCells))
+    )
+        return undefined;
+
+    // Cowardice forbids striking this target. A legal move can still put the shooter in melee contact.
+    const pinsShooter = (actions: readonly GameAction[]): boolean =>
+        actions.some((action) => {
+            if (action.type !== "move_unit") return false;
+            const anchor = action.path.at(-1);
+            const cells = action.targetCells ?? (anchor ? unit.getFootprintCellsForAnchor(anchor) : []);
+            return context.grid.areCellsAdjacent(cells, enemyCells);
+        });
+    if (isV08PureAdvanceDecision(decision) && pinsShooter(decision)) return decision;
+    return enumerateV08BoundaryCandidates(unit, context, decision, false, (candidate) =>
+        pinsShooter(candidate.actions),
+    ).find((candidate) => candidate.kind === "move")?.actions;
 }
 
 /**
@@ -396,10 +439,15 @@ export function prioritizeV08CemeteryObstacleAttack(
     if (
         !context.grid.hasScatteredMountains() ||
         context.grid.getScatteredMountainsStanding().length <= 0 ||
-        decision.some((action) => V08_POSTURE_PROTECTED_ACTION_TYPES.has(action.type))
+        decision.some(
+            (action) => action.type !== "obstacle_attack" && V08_POSTURE_PROTECTED_ACTION_TYPES.has(action.type),
+        )
     ) {
         return decision;
     }
+    const pin = pinLastShooterUnderCowardice(unit, context, decision);
+    if (pin) return pin;
+    if (decision.some((action) => action.type === "obstacle_attack")) return decision;
     const candidates = enumerateV08BoundaryCandidates(unit, context, decision, true);
     return (
         selectV08DirectCombatCandidate(candidates)?.actions ??

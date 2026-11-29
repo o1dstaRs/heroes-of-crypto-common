@@ -364,10 +364,6 @@ describe("render_ai_meta_report", () => {
         expect(html).toContain("Live rankings exclude Water");
         expect(html).toContain("Water · NON-LIVE");
         expect(html).toContain('var defaultMap=reportedMaps.has("live")?"live"');
-        expect(html).toContain(
-            'if(category.key!=="units"&&category.key!=="synergies"&&category.key!=="augmentLevels")candidates=candidates.slice(0,12)',
-        );
-        expect(html).not.toContain('slice(0,category.key==="units"?16:12)');
         expect(html).toContain('var unitLevel=row.category==="units"&&row.level?"L"+row.level+" · ":""');
         expect(html).toContain("selectedMapRows(rows).forEach");
         expect(html).toContain('data-sort="map">Map');
@@ -405,7 +401,7 @@ describe("render_ai_meta_report", () => {
         expect(html).toContain('"key":"executionHost.logicalCpus","value":"16"');
     });
 
-    test("shows every active augment level and puts flagged tiny samples after larger samples", () => {
+    test("shows all observed artifacts and active augment levels with low samples last", () => {
         const html = renderAiMetaReport({ rankings: {} });
         const functions = ["lowSample", "compareForestRows", "renderForest"]
             .map((name) => {
@@ -441,9 +437,7 @@ describe("render_ai_meta_report", () => {
         const host = node();
         const context = {
             node,
-            rows,
             host,
-            exactCohortRows: () => rows,
             eligibleLeader: () => true,
             mountArt: () => {},
             finite: Number.isFinite,
@@ -451,12 +445,38 @@ describe("render_ai_meta_report", () => {
             rate: String,
             mapLabel: () => "All",
         };
-        runInNewContext(functions + ';renderForest({key:"augmentLevels",label:"Augment levels"},host)', context);
-        expect(host.children[0].children).toHaveLength(16);
-        expect(JSON.stringify(host)).toContain("Empower L3");
-        rows.push({ name: "One win", category: "synergies", sample: 1, rate: 1, level: 3 });
-        runInNewContext(functions + ';renderForest({key:"synergies",label:"Synergies"},host)', context);
-        const last = host.children[0].children.at(-1)!;
+        const render = (key: string, entries: typeof rows) => {
+            runInNewContext(`${functions}\nrenderForest(category,host)`, {
+                ...context,
+                category: { key, label: key },
+                exactCohortRows: () => entries,
+            });
+            return host.children[0].children;
+        };
+        const augmentLevels = render("augmentLevels", rows);
+        expect(augmentLevels).toHaveLength(16);
+        expect(JSON.stringify(augmentLevels)).toContain("Empower L3");
+        expect(
+            render(
+                "augmentPlans",
+                rows.map((row) => ({ ...row, category: "augmentPlans" })),
+            ),
+        ).toHaveLength(12);
+
+        for (const category of ["artifactsT1", "artifactsT2"]) {
+            const artifacts = rows
+                .slice(0, 14)
+                .map((row, index) => ({ ...row, category, name: `Artifact ${index + 1}` }));
+            const chart = render(category, artifacts);
+            expect(chart).toHaveLength(14);
+            expect(JSON.stringify(chart.at(-1))).toContain("Artifact 14");
+        }
+
+        const synergies = rows.map((row) => ({ ...row, category: "synergies" }));
+        synergies.push({ name: "One win", category: "synergies", sample: 1, rate: 1, level: 3 });
+        const synergyChart = render("synergies", synergies);
+        expect(synergyChart).toHaveLength(17);
+        const last = synergyChart.at(-1)!;
         expect(JSON.stringify(last)).toContain("One win");
         expect(JSON.stringify(last)).toContain("n 1 · low sample");
         expect(html).not.toContain('numberFormat.format(count)+" supported"');

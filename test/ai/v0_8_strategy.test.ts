@@ -11,6 +11,7 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 
+import { AbilityFactory } from "../../src/abilities/ability_factory";
 import {
     AI_VERSIONS,
     DEFAULT_AI_VERSION,
@@ -34,7 +35,8 @@ import {
 import { V08A19F184LowerHumanPlacementStrategy } from "../../src/ai/versions/v0_8_a19_f184_lower_human_placement";
 import { V08_DOMINANT_FINISH_START_LAP, V08_URGENT_FINISH_START_LAP } from "../../src/ai/versions/v0_8_dominant_finish";
 import { StrategyV0_8S } from "../../src/ai/versions/v0_8s";
-import { getSpellConfig } from "../../src/configuration/config_provider";
+import { getCreatureConfig, getSpellConfig } from "../../src/configuration/config_provider";
+import { EffectFactory } from "../../src/effects/effect_factory";
 import { GameActionEngine } from "../../src/engine/action_engine";
 import type { GameAction } from "../../src/engine/actions";
 import { FightStateManager } from "../../src/fights/fight_state_manager";
@@ -52,7 +54,7 @@ import { SceneLogMock } from "../../src/scene/scene_log_mock";
 import { buildRoster, makeRng } from "../../src/simulation/army";
 import { runMatch } from "../../src/simulation/battle_engine";
 import { Spell } from "../../src/spells/spell";
-import type { Unit } from "../../src/units/unit";
+import { Unit } from "../../src/units/unit";
 import { createCombatTestContext, createTestUnit, placeUnit, testGridSettings } from "../helpers/combat";
 
 const BEHAVIOR_ENV_PREFIXES = ["V04_", "V05_", "V06_", "V07_", "V08_", "SEARCH_", "Q2_", "CEM_"] as const;
@@ -676,6 +678,67 @@ describe("v0.8 candidate policy", () => {
         ];
         const repairedSequence = prioritizeV08ProductiveAction(unit, context, moveThenMine);
         expect(repairedSequence.map((action) => action.type)).toEqual(["move_unit"]);
+    });
+
+    it("pins the final Beholder with a Cowardice-affected Hydra instead of striking a cemetery barrel", () => {
+        const combat = createCombatTestContext(PBTypes.GridVals.BLOCK_CENTER);
+        const { grid, unitsHolder, attackHandler } = combat;
+        grid.setScatteredMountains([
+            { x: 6, y: 12 },
+            { x: 7, y: 12 },
+        ]);
+        for (let x = 0; x < 16; x++) {
+            for (let y = 0; y < 16; y++) {
+                if (x < 2 || x > 13 || y < 2 || y > 13) grid.occupyByHole({ x, y });
+            }
+        }
+        const effects = new EffectFactory();
+        const creature = (team: typeof LEFT | typeof RIGHT, name: string, amount: number) =>
+            Unit.createUnit(
+                getCreatureConfig(team, "Chaos", name, "", amount),
+                testGridSettings,
+                team,
+                PBTypes.UnitVals.CREATURE,
+                new AbilityFactory(effects),
+                effects,
+                false,
+            );
+        const hydra = creature(LEFT, "Hydra", 2);
+        const beholder = creature(RIGHT, "Beholder", 22);
+        const ally = createTestUnit({ team: LEFT });
+        placeUnit(grid, unitsHolder, hydra, { x: 8, y: 10 });
+        placeUnit(grid, unitsHolder, beholder, { x: 13, y: 13 });
+        placeUnit(grid, unitsHolder, ally, { x: 7, y: 3 });
+        hydra.applyDebuff(new Spell({ spellProperties: getSpellConfig("Order", "Cowardice"), amount: 1 }));
+        const fightProperties = FightStateManager.getInstance().getFightProperties();
+        fightProperties.setGridType(PBTypes.GridVals.BLOCK_CENTER);
+        fightProperties.startFight();
+        for (let lap = 1; lap < 8; lap++) fightProperties.flipLap();
+        fightProperties.setTeamUnitsAlive(LEFT, 2);
+        fightProperties.setTeamUnitsAlive(RIGHT, 1);
+        fightProperties.startTurn(LEFT, 1000);
+        const actions = new StrategyV0_8().decideTurn(hydra, {
+            grid,
+            matrix: grid.getMatrix(),
+            unitsHolder,
+            pathHelper: new PathHelper(testGridSettings),
+            attackHandler,
+            fightProperties,
+        });
+        expect(actions.map((action) => action.type)).toEqual(["move_unit"]);
+        const engine = new GameActionEngine({
+            grid,
+            unitsHolder,
+            fightProperties,
+            attackHandler,
+            sceneLog: new SceneLogMock(),
+            moveHandler: new MoveHandler(testGridSettings, grid, unitsHolder),
+            getCurrentActiveUnitId: () => hydra.getId(),
+            getCurrentEnemiesCellsWithinMovementRange: () => [],
+        });
+        expect(engine.apply(actions[0]).completed).toBe(true);
+        expect(grid.areCellsAdjacent(hydra.getCells(), beholder.getCells())).toBe(true);
+        expect(grid.getScatteredMountainsStanding()).toHaveLength(2);
     });
 
     it("attacks cemetery objects with melee and ranged units while keeping living-enemy attacks first", () => {

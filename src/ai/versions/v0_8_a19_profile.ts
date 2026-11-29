@@ -673,8 +673,8 @@ export const V08_A19_SOURCE_LEDGER = Object.freeze([
     Object.freeze({
         role: "native-v08-combat" as const,
         source: "src/ai/versions/v0_8.ts" as const,
-        // The native combat chain and Satyr's own-formation placement.
-        sha256: "66c2f203bda0474b938f5d2767995c17aab14f5c1c817d68f887b6b27a7e4615" as const,
+        // Includes the Cowardice exception that lets melee pin the final shooter.
+        sha256: "40cc306de66f13184a9da73dda79040d2604839bc9ed4b7a33986d02a282909a" as const,
     }),
     Object.freeze({
         role: "search-driver" as const,
