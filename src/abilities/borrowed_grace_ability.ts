@@ -12,6 +12,7 @@
 import { MAX_UNIT_STACK_POWER } from "../constants";
 import { getSpellConfig } from "../configuration/config_provider";
 import { FightStateManager } from "../fights/fight_state_manager";
+import type { IVisibleDamage } from "../scene/animations";
 import type { ISceneLog } from "../scene/scene_log_interface";
 import type { AppliedSpell } from "../spells/applied_spell";
 import type { Unit } from "../units/unit";
@@ -81,6 +82,8 @@ export function processBorrowedGraceAbility(
     target: Unit,
     sceneLog: ISceneLog,
     currentActiveUnit?: Unit,
+    visibleDamage?: IVisibleDamage,
+    hitIndex = 0,
 ): IBuffStolen | undefined {
     if (thief.isDead() || target.isDead() || !thief.getAbility(BORROWED_GRACE_NAME)) {
         return undefined;
@@ -106,5 +109,7 @@ export function processBorrowedGraceAbility(
 
     sceneLog.updateLog(`${thief.getName()} copied ${selected.getName()} from ${target.getName()}`);
 
-    return { thiefId: thief.getId(), targetId: target.getId(), buffName: selected.getName() };
+    const copied = { thiefId: thief.getId(), targetId: target.getId(), buffName: selected.getName() };
+    if (visibleDamage) (visibleDamage.buffsStolen ??= []).push(hitIndex ? { ...copied, hitIndex } : copied);
+    return copied;
 }

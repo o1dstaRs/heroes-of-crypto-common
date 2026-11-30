@@ -3682,6 +3682,7 @@ export class GameActionEngine {
         return {
             ...damage,
             unitPosition: { ...damage.unitPosition },
+            meleeResponse: damage.meleeResponse && { ...damage.meleeResponse },
             hits: damage.hits?.map((hit) => ({ ...hit })),
             splash: damage.splash?.map((entry) => ({ ...entry, position: { ...entry.position } })),
             chakramArcs: damage.chakramArcs?.map((arc) => ({
@@ -3706,6 +3707,7 @@ export class GameActionEngine {
                 position: { ...entry.position },
                 liftedNames: [...entry.liftedNames],
             })),
+            buffsStolen: damage.buffsStolen?.map((entry) => ({ ...entry })),
             gravechains: damage.gravechains?.map((wave) => ({
                 ...wave,
                 links: wave.links.map((link) => ({ ...link, position: { ...link.position } })),

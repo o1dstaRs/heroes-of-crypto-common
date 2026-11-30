@@ -104,6 +104,8 @@ export interface IVisibleDamage {
     missed?: boolean;
     /** A confirmed missed ordinary counter, which cannot be recovered from an HP diff. */
     missedResponse?: { unitId: string; position: XY };
+    /** Damage and casualties from a committed melee reply. Present even if the reply dealt no damage. */
+    meleeResponse?: { amount: number; unitsDied: number };
     // Unit ids whose Lucky Strike proc'd during this exchange (attacker and/or responder).
     // Drives the ranked scene-log line and the gold proc VFX: the engine's own sceneLog text
     // never reaches ranked, which rebuilds its log from these event payloads.
@@ -157,5 +159,5 @@ export interface IVisibleDamage {
         hitIndex: number;
     }[];
     /** Successful Borrowed Grace copies; exact copied buff, including counter-shots. */
-    buffsStolen?: { thiefId: string; targetId: string; buffName: string }[];
+    buffsStolen?: { thiefId: string; targetId: string; buffName: string; hitIndex?: number }[];
 }

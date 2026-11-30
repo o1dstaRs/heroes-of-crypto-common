@@ -1015,6 +1015,10 @@ export class AttackHandler {
             (damageForAnimation.absolutions ??= []).push(
                 ...bonus.absolutions.map((entry) => ({ ...entry, hitIndex: entry.hitIndex + initialVolleys })),
             );
+        if (bonus.buffsStolen?.length)
+            (damageForAnimation.buffsStolen ??= []).push(
+                ...bonus.buffsStolen.map((entry) => ({ ...entry, hitIndex: (entry.hitIndex ?? 0) + initialVolleys })),
+            );
         result.animationData = [...(result.animationData ?? []), ...(extra.animationData ?? [])];
         result.unitIdsDied = [...new Set([...result.unitIdsDied, ...extra.unitIdsDied])];
         result.abilityStolen = [...(result.abilityStolen ?? []), ...(extra.abilityStolen ?? [])];
@@ -2018,13 +2022,13 @@ export class AttackHandler {
                 );
                 // A landed shot copies one active buff; the target keeps the original.
                 if (!splashLanded) {
-                    const stolenBuff = AllAbilities.processBorrowedGraceAbility(
+                    AllAbilities.processBorrowedGraceAbility(
                         attackerUnit,
                         targetUnit,
                         this.sceneLog,
                         attackerUnit,
+                        damageForAnimation,
                     );
-                    if (stolenBuff) (damageForAnimation.buffsStolen ??= []).push(stolenBuff);
                 }
             }
             if (recordPrimaryTargetDeath()) {
@@ -2113,13 +2117,13 @@ export class AttackHandler {
                     );
                     // A Monk that shoots BACK copies just the same — the copy rides the landed shot, not
                     // the initiative (mirrors Predatory Assimilation's response branch).
-                    const stolenBuff = AllAbilities.processBorrowedGraceAbility(
+                    AllAbilities.processBorrowedGraceAbility(
                         targetUnit,
                         rangeResponseUnit,
                         this.sceneLog,
                         attackerUnit,
+                        damageForAnimation,
                     );
-                    if (stolenBuff) (damageForAnimation.buffsStolen ??= []).push(stolenBuff);
                     if (rangeResponseUnit.isDead()) {
                         if (!unitIdsDied.includes(rangeResponseUnit.getId())) {
                             this.sceneLog.updateLog(`${rangeResponseUnit.getName()} died`);
@@ -2364,7 +2368,14 @@ export class AttackHandler {
                 );
                 AllAbilities.processPoisonAuraAbility(attackerUnit, targetUnit, secondShotResult.damage, this.sceneLog);
                 // A second shot is an extra hit. Venom Cloud poisons it; Predatory Assimilation does not.
-                AllAbilities.processBorrowedGraceAbility(attackerUnit, targetUnit, this.sceneLog, attackerUnit);
+                AllAbilities.processBorrowedGraceAbility(
+                    attackerUnit,
+                    targetUnit,
+                    this.sceneLog,
+                    attackerUnit,
+                    damageForAnimation,
+                    1,
+                );
             }
             recordPrimaryTargetDeath();
         }
@@ -2823,8 +2834,14 @@ export class AttackHandler {
         // its base damage. The effect remains on target even when the aura absorbs the whole base hit.
         const petrifyingGazeAttackDamage = damageFromAttack;
 
-        if (isAttackMissed) {
-            this.sceneLog.updateLog(`${attackerUnit.getName()} misses ⚔️ on ${targetUnit.getName()}`);
+        // Lightning Spin replaces the ordinary blow and has its own dodge roll for each enemy.
+        const missedTarget = hasLightningSpinAttackLanded
+            ? lightningSpinAttackResult.missedUnitIds.includes(targetUnit.getId())
+            : isAttackMissed;
+        if (missedTarget) {
+            if (!hasLightningSpinAttackLanded) {
+                this.sceneLog.updateLog(`${attackerUnit.getName()} misses ⚔️ on ${targetUnit.getName()}`);
+            }
             // Tell the client the blow was dodged (Dodge / Small Specie / Boar Saliva / Broken Aegis) so
             // it can pop a "MISS" over the target. render stays false — there is no damage number to draw.
             damageForAnimation.missed = true;
@@ -2882,6 +2899,7 @@ export class AttackHandler {
         const captureResponse = (): void => {
             hasLightningSpinResponseLanded = false;
             if (!targetUnit.isDead() && canUnitRespondToMelee(attackerUnit, targetUnit, fightProperties)) {
+                const response = (damageForAnimation.meleeResponse ??= { amount: 0, unitsDied: 0 });
                 const isResponseMissed =
                     HoCLib.getRandomInt(0, 100) <
                     targetUnit.calculateMissChance(
@@ -2980,8 +2998,13 @@ export class AttackHandler {
                     responseAssimilationLanded = true;
                 }
 
-                if (isResponseMissed) {
-                    this.sceneLog.updateLog(`${targetUnit.getName()} misses ⚔️ resp on ${attackerUnit.getName()}`);
+                const missedResponseTarget = hasLightningSpinResponseLanded
+                    ? lightningSpinResponseResult.missedUnitIds.includes(attackerUnit.getId())
+                    : isResponseMissed;
+                if (missedResponseTarget) {
+                    if (!hasLightningSpinResponseLanded) {
+                        this.sceneLog.updateLog(`${targetUnit.getName()} misses ⚔️ resp on ${attackerUnit.getName()}`);
+                    }
                     damageForAnimation.missedResponse = {
                         unitId: attackerUnit.getId(),
                         position: { ...attackerUnit.getPosition() },
@@ -3067,17 +3090,19 @@ export class AttackHandler {
                     // responder's on-hit riders — same rule as a missed response.
                     const meleeResponseAbsorbed =
                         damageFromResponse > 0 && attackerUnit.willAbsorbIncomingHit(targetUnit);
+                    const amountBeforeResponse = attackerUnit.getAmountAlive();
+                    const responseDealt = attackerUnit.applyDamage(
+                        damageFromResponse,
+                        fightProperties.getBreakChancePerTeam(targetUnit.getTeam()),
+                        this.sceneLog,
+                        true,
+                        targetUnit,
+                    );
+                    response.amount += responseDealt;
+                    response.unitsDied += Math.max(0, amountBeforeResponse - attackerUnit.getAmountAlive());
                     this.damageStatisticHolder.add({
                         unitName: targetUnit.getName(),
-                        damage: attackerUnit.applyDamage(
-                            damageFromResponse,
-                            FightStateManager.getInstance()
-                                .getFightProperties()
-                                .getBreakChancePerTeam(targetUnit.getTeam()),
-                            this.sceneLog,
-                            true,
-                            targetUnit,
-                        ),
+                        damage: responseDealt,
                         team: targetUnit.getTeam(),
                         lap: FightStateManager.getInstance().getFightProperties().getCurrentLap(),
                     });
@@ -3194,13 +3219,12 @@ export class AttackHandler {
             }
         };
 
-        // Track amount alive for detailed hits calculation
-        let initialAmountAlive = targetUnit.getAmountAlive();
-
         // capture response
         captureResponse();
 
-        if (!hasLightningSpinAttackLanded && !isAttackMissed && !targetUnit.isDead()) {
+        if (!hasLightningSpinAttackLanded && isAttackMissed) {
+            damageForAnimation.hits?.push({ amount: 0, unitsDied: 0, missed: true });
+        } else if (!hasLightningSpinAttackLanded && !targetUnit.isDead()) {
             // Capture absorption before applyDamage consumes the shield. The physical blow's on-hit
             // debuffs are skipped; separate magical damage still resolves after the shield breaks.
             const meleeAttackAbsorbed = damageFromAttack > 0 && targetUnit.willAbsorbIncomingHit(attackerUnit);
@@ -3211,6 +3235,7 @@ export class AttackHandler {
             damageForAnimation.unitIsSmall = targetUnit.isSmallSize();
             damageForAnimation.unitId = targetUnit.getId();
             if (damageForAnimation.hits) {
+                const amountBeforeHit = targetUnit.getAmountAlive();
                 const damageDealt = targetUnit.applyDamage(
                     damageFromAttack,
                     FightStateManager.getInstance().getFightProperties().getBreakChancePerTeam(attackerUnit.getTeam()),
@@ -3218,12 +3243,10 @@ export class AttackHandler {
                     false,
                     attackerUnit,
                 );
-                const currentAmount = targetUnit.getAmountAlive();
                 damageForAnimation.hits.push({
                     amount: damageDealt,
-                    unitsDied: Math.max(0, initialAmountAlive - currentAmount),
+                    unitsDied: Math.max(0, amountBeforeHit - targetUnit.getAmountAlive()),
                 });
-                initialAmountAlive = currentAmount;
 
                 this.damageStatisticHolder.add({
                     unitName: attackerUnit.getName(),
@@ -3374,6 +3397,13 @@ export class AttackHandler {
             });
         } else if (secondPunchResult.applied) {
             captureResponse();
+            if (hasLightningSpinAttackLanded && damageForAnimation.hits?.length === 0) {
+                damageForAnimation.hits.push({ amount: 0, unitsDied: 0 });
+            }
+            if (damageForAnimation.missed && !secondPunchResult.missed) {
+                delete damageForAnimation.missed;
+                damageForAnimation.render = true;
+            }
             // Water Shield vs the second punch: possible when the FIRST punch missed (shield intact).
             // Captured before the second punch's damage lands; an absorbed punch applies no riders.
             const secondPunchAbsorbed = secondPunchResult.damage > 0 && targetUnit.willAbsorbIncomingHit(attackerUnit);
@@ -3397,6 +3427,8 @@ export class AttackHandler {
                     secondPunchFleshShieldAbsorb.moraleDecreaseForTheUnitTeam,
                 );
                 if (damageForAnimation.hits) {
+                    // Riders from the first punch already report their own casualties.
+                    const amountBeforeHit = targetUnit.getAmountAlive();
                     const damageDealtSecond = targetUnit.applyDamage(
                         secondPunchResult.damage,
                         FightStateManager.getInstance()
@@ -3406,12 +3438,10 @@ export class AttackHandler {
                         false,
                         attackerUnit,
                     );
-                    const currentAmount = targetUnit.getAmountAlive();
                     damageForAnimation.hits.push({
                         amount: damageDealtSecond,
-                        unitsDied: Math.max(0, initialAmountAlive - currentAmount),
+                        unitsDied: Math.max(0, amountBeforeHit - targetUnit.getAmountAlive()),
                     });
-                    initialAmountAlive = currentAmount;
                     // Also accumulate total amount for fallback/legacy usage if needed
                     damageForAnimation.amount += damageDealtSecond;
 
@@ -3437,6 +3467,12 @@ export class AttackHandler {
                         lap: FightStateManager.getInstance().getFightProperties().getCurrentLap(),
                     });
                 }
+            } else {
+                damageForAnimation.hits?.push({
+                    amount: 0,
+                    unitsDied: 0,
+                    ...(secondPunchResult.missed ? { missed: true } : {}),
+                });
             }
 
             const secondFireShieldResult = AllAbilities.processFireShieldAbility(

@@ -137,7 +137,7 @@ describe("Borrowed Grace", () => {
     const makeMonk = (stackPower: number, luck = 0) =>
         createTestUnit({ name: "Monk", abilities: ["Borrowed Grace"], stackPower, luck });
 
-    it("records each real shot's exact transfer, including the responding monk", () => {
+    it("records a re-copied buff on both shots and a separate copy for the responding monk", () => {
         const { grid, unitsHolder, attackHandler } = createCombatTestContext();
         const stats = {
             name: "Monk",
@@ -152,11 +152,16 @@ describe("Borrowed Grace", () => {
             amountAlive: 5,
             shotDistance: 20,
         };
-        const first = createTestUnit({ ...stats, team: PBTypes.TeamVals.LEFT });
+        const first = createTestUnit({
+            ...stats,
+            abilities: ["Borrowed Grace", "Crafted Double Shot"],
+            team: PBTypes.TeamVals.LEFT,
+        });
         const responder = createTestUnit({ ...stats, team: PBTypes.TeamVals.RIGHT });
         placeUnit(grid, unitsHolder, first, { x: 5, y: 2 });
         placeUnit(grid, unitsHolder, responder, { x: 5, y: 8 });
         castBuff(first, "Life", "Spiritual Armor");
+        castBuff(first, "Life", "Blessing");
         castBuff(responder, "Life", "Blessing");
         setDeterministicRandomSource(() => 0);
         const damage = createVisibleDamage(responder);
@@ -174,6 +179,7 @@ describe("Borrowed Grace", () => {
         expect(damage.buffsStolen).toEqual([
             { thiefId: first.getId(), targetId: responder.getId(), buffName: "Blessing" },
             { thiefId: responder.getId(), targetId: first.getId(), buffName: "Spiritual Armor" },
+            { thiefId: first.getId(), targetId: responder.getId(), buffName: "Blessing", hitIndex: 1 },
         ]);
         expect(first.getBuff("Blessing")).toBeDefined();
         expect(responder.getBuff("Spiritual Armor")).toBeDefined();
@@ -207,9 +213,11 @@ describe("Borrowed Grace", () => {
         const monk = makeMonk(1); // 20% chance
         const target = createTestUnit({ name: "Target", team: PBTypes.TeamVals.RIGHT });
         castBuff(target, "Life", "Blessing");
+        const damage = createVisibleDamage(target);
 
         setRolls(2_000); // the 20% boundary itself misses
-        expect(processBorrowedGraceAbility(monk, target, new SceneLogMock())).toBeUndefined();
+        expect(processBorrowedGraceAbility(monk, target, new SceneLogMock(), monk, damage)).toBeUndefined();
+        expect(damage.buffsStolen).toBeUndefined();
         expect(target.getBuff("Blessing")).toBeDefined();
     });
 

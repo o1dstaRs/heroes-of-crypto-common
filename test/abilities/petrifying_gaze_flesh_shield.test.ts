@@ -139,6 +139,10 @@ describe("Petrifying Gaze through Flesh Shield", () => {
         expect(target.getAmountAlive()).toBe(1);
         expect(target.getCumulativeHp()).toBe(100);
         expect(abomination.getCumulativeHp()).toBe(480);
+        expect(damage.hits).toEqual([
+            { amount: 0, unitsDied: 0 },
+            { amount: 0, unitsDied: 0 },
+        ]);
         expectSeparatedGazeAndShield(damage.secondary, target.getId(), abomination.getId(), 2);
     });
 

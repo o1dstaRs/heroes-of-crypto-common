@@ -48,6 +48,7 @@ import { processPoisonAuraAbility } from "./poison_aura_ability";
 export interface ILightningSpinResult {
     landed: boolean;
     unitIdsDied: string[];
+    missedUnitIds: string[];
 }
 
 /**
@@ -95,6 +96,7 @@ export function processLightningSpinAbility(
     hitIndex = 0,
 ): ILightningSpinResult {
     const unitIdsDied: string[] = [];
+    const missedUnitIds: string[] = [];
     let lightningSpinLanded = false;
     const lightningSpinAbility = fromUnit.getAbility("Lightning Spin");
 
@@ -145,6 +147,7 @@ export function processLightningSpinAbility(
             }
 
             if (isAttackMissed) {
+                missedUnitIds.push(enemy.getId());
                 sceneLog.updateLog(
                     `${fromUnit.getName()} misses ⚔️ ${actionString === "attk" ? "on" : "resp on"} ${enemy.getName()}`,
                 );
@@ -391,5 +394,5 @@ export function processLightningSpinAbility(
         unitsHolder.decreaseMoraleForTheSameUnitsOfTheTeam(moraleDecreaseForTheUnitTeam);
     }
 
-    return { landed: lightningSpinLanded, unitIdsDied };
+    return { landed: lightningSpinLanded, unitIdsDied, missedUnitIds };
 }

@@ -124,4 +124,51 @@ describe("Water Shield break visibility", () => {
         const secondAttack = second.events.find((event): event is AttackEvent => event.type === "unit_attacked");
         expect(secondAttack!.damage.secondary?.some((entry) => entry.source === "water_shield") ?? false).toBe(false);
     });
+
+    it.each([0, 1])("keeps a missed punch at index %i beside the punch Water Shield absorbed", (missedIndex) => {
+        setDeterministicRandomSource(() => 0);
+        const { context, fightProperties, engine } = startFight(new RecordingSceneLog());
+        const attacker = createTestUnit({
+            name: "Berserker",
+            team: PBTypes.TeamVals.LEFT,
+            attackType: PBTypes.AttackVals.MELEE,
+            abilities: ["Shadow Touch", "Double Punch"],
+            damageMin: 5,
+            damageMax: 5,
+            amountAlive: 3,
+        });
+        let swing = 0;
+        attacker.calculateMissChance = () => (swing++ === missedIndex ? 100 : 0);
+        const mermaid = createTestUnit({
+            name: "Mermaid",
+            team: PBTypes.TeamVals.RIGHT,
+            maxHp: 100,
+            amountAlive: 5,
+            abilities: ["Water Shield"],
+        });
+        mermaid.trySeedWaterShield();
+        placeUnit(context.grid, context.unitsHolder, attacker, { x: 3, y: 3 });
+        placeUnit(context.grid, context.unitsHolder, mermaid, { x: 4, y: 3 });
+        fightProperties.setTeamUnitsAlive(PBTypes.TeamVals.LEFT, 1);
+        fightProperties.setTeamUnitsAlive(PBTypes.TeamVals.RIGHT, 1);
+        fightProperties.startTurn(PBTypes.TeamVals.LEFT, 1000);
+
+        const result = engine.apply({
+            type: "melee_attack",
+            attackerId: attacker.getId(),
+            targetId: mermaid.getId(),
+            attackFrom: { x: 3, y: 3 },
+        });
+        expect(result.completed).toBe(true);
+        const event = result.events.find((entry): entry is AttackEvent => entry.type === "unit_attacked");
+        expect(event?.damage.missed).not.toBe(true);
+        expect(event?.damage.hits).toEqual(
+            [0, 1].map((index) => ({ amount: 0, unitsDied: 0, ...(index === missedIndex ? { missed: true } : {}) })),
+        );
+        expect(event?.damage.secondary?.filter((entry) => entry.source === "water_shield")).toEqual([
+            expect.objectContaining({ unitId: mermaid.getId(), amount: expect.any(Number), unitsDied: 0 }),
+        ]);
+        expect(mermaid.hasBuffActive("Water Shield")).toBe(false);
+        expect(mermaid.getAmountAlive()).toBe(5);
+    });
 });

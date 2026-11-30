@@ -295,7 +295,7 @@ export function processThroughShotAbility(
             processFreezeAbility(attackerUnit, unit, attackerUnit, sceneLog);
             processRimeCharmAbility(attackerUnit, unit, sceneLog, currentActiveUnit);
             processSpitBallAbility(attackerUnit, unit, currentActiveUnit, unitsHolder, grid, sceneLog);
-            processBorrowedGraceAbility(attackerUnit, unit, sceneLog, currentActiveUnit);
+            processBorrowedGraceAbility(attackerUnit, unit, sceneLog, currentActiveUnit, visibleDamage, hitIndex);
         }
     }
 

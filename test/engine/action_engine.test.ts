@@ -1411,6 +1411,47 @@ describe("GameActionEngine", () => {
         expect(setup.grid.getScatteredMountainsStanding()).toEqual([survivor]);
     });
 
+    it.each([
+        { response: false, spinMissed: false },
+        { response: false, spinMissed: true },
+        { response: true, spinMissed: false },
+        { response: true, spinMissed: true },
+    ])("reports the Lightning Spin roll (response: $response, missed: $spinMissed)", ({ response, spinMissed }) => {
+        const { engine, left, right } = setupActionFight({
+            leftAbilities: response ? [] : ["Lightning Spin"],
+            rightAbilities: response ? ["Lightning Spin"] : [],
+            rightCell: { x: 3, y: 4 },
+            supportCell: { x: 5, y: 5 },
+            rightMaxHp: 1000,
+        });
+        const spinner = response ? right : left;
+        const victim = response ? left : right;
+        let rolls = 0;
+        spinner.calculateMissChance = (unit) => {
+            if (unit !== victim) return 0;
+            const missed = ++rolls === 1 ? !spinMissed : spinMissed;
+            return missed ? 100 : 0;
+        };
+        const before = victim.getCumulativeHp();
+
+        const result = engine.apply({
+            type: "melee_attack",
+            attackerId: left.getId(),
+            targetId: right.getId(),
+            attackFrom: left.getBaseCell(),
+        });
+
+        expect(result.completed).toBe(true);
+        const damage = result.events.find((event) => event.type === "unit_attacked")?.damage;
+        expect(rolls).toBe(2);
+        expect(Boolean(response ? damage?.missedResponse : damage?.missed)).toBe(spinMissed);
+        const impact = damage?.secondary?.find(
+            (hit) => hit.source === "lightning_spin" && hit.unitId === victim.getId(),
+        );
+        expect(Boolean(impact)).toBe(!spinMissed);
+        expect(before - victim.getCumulativeHp()).toBe(impact?.amount ?? 0);
+    });
+
     it("Skewer Strike unit strike reports the barrel behind its small target, tagged skewer_strike", () => {
         const setup = setupActionFight({
             gridType: PBTypes.GridVals.BLOCK_CENTER,

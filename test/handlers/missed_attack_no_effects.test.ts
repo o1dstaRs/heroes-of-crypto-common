@@ -113,6 +113,63 @@ describe("missed attack lands no on-hit effects", () => {
         },
     );
 
+    it.each(["landing", "absorbed", "spent"] as const)("a Scavenger dodges when its retaliation is %s", (reply) => {
+        setDeterministicRandomSource(() => 0);
+        const { grid, unitsHolder, attackHandler } = createCombatTestContext();
+        const fightProperties = FightStateManager.getInstance().getFightProperties();
+        fightProperties.startFight();
+        const attacker = createTestUnit({
+            name: reply === "absorbed" ? "Mermaid" : "Squire",
+            team: PBTypes.TeamVals.LEFT,
+            amountAlive: 20,
+            abilities: reply === "absorbed" ? ["Water Shield"] : [],
+        });
+        const scavenger = createTestUnit({
+            name: "Scavenger",
+            team: PBTypes.TeamVals.RIGHT,
+            abilities: ["Dodge"],
+            amountAlive: 5,
+            luck: 40,
+            damageMin: 5,
+            damageMax: 5,
+        });
+        if (reply === "absorbed") attacker.trySeedWaterShield();
+        if (reply === "spent") scavenger.setResponded(true);
+        placeUnit(grid, unitsHolder, attacker, { x: 3, y: 3 });
+        placeUnit(grid, unitsHolder, scavenger, { x: 4, y: 3 });
+        fightProperties.setTeamUnitsAlive(PBTypes.TeamVals.LEFT, 1);
+        fightProperties.setTeamUnitsAlive(PBTypes.TeamVals.RIGHT, 1);
+        fightProperties.startTurn(PBTypes.TeamVals.LEFT, 1000);
+        const engine = new GameActionEngine({
+            fightProperties,
+            grid,
+            unitsHolder,
+            attackHandler,
+            moveHandler: new MoveHandler(grid.getSettings(), grid, unitsHolder),
+            sceneLog: new RecordingSceneLog(),
+            getCurrentActiveUnitId: () => attacker.getId(),
+            runtime: createSequenceGameRuntime({ nowMillis: [1400] }),
+        });
+        const before = attacker.getCumulativeHp();
+        const beforeAmount = attacker.getAmountAlive();
+        const result = engine.apply({
+            type: "melee_attack",
+            attackerId: attacker.getId(),
+            targetId: scavenger.getId(),
+            attackFrom: { x: 3, y: 3 },
+        });
+        expect(result.completed).toBe(true);
+        const exchange = result.events.find((event) => event.type === "unit_attacked");
+        expect(exchange?.damage.missed).toBe(true);
+        const dealt = before - attacker.getCumulativeHp();
+        const casualties = beforeAmount - attacker.getAmountAlive();
+        expect(dealt > 0).toBe(reply === "landing");
+        expect(exchange?.damage.meleeResponse).toEqual(
+            reply === "spent" ? undefined : { amount: dealt, unitsDied: casualties },
+        );
+        if (reply === "absorbed") expect(attacker.hasBuffActive("Water Shield")).toBe(false);
+    });
+
     it("a dodged ranged shot does not Stun (Orc vs Scavenger)", () => {
         // RNG pinned to 0 makes this fully discriminating: the miss roll (0 < dodge chance) always
         // MISSES, and the stun roll (0 < stun chance) would always LAND if it were (wrongly)
