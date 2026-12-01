@@ -219,7 +219,9 @@ describe("v0.8 search measurement alias", () => {
         // restores 855a02781d7fda61e46203e9dde56b97535b8588bcbceb423c14a322182defeb;
         // two new-stat runs agree with zero rejected actions.
         // Re-pinned for Cyclops XP 124, Attack 20 and Triumphant Roar. Two isolated runs agree.
-        expect(digest("v0.7")).toBe("3f080f822adfebb9d6968cd0e8207b6732ac31f102a1a0d098eaaf751d96883c");
+        // Re-pinned for Cyclops armor 20 -> 19. Restoring 20 reproduces the prior digest.
+        // Two isolated runs agree with zero rejected actions.
+        expect(digest("v0.7")).toBe("01f8a685f2aa0014de560b413c93f30bc3574eedbc6f59bab791b1521db2c16d");
         // Re-pinned after a stack of ONE with its Resurrection charge started raising itself (floor(1/2) was
         // 0, so a lone Angel simply died). Only the v0.8 trace moves — the v0.7 line above still reproduces,
         // so the fights where it matters are v0.8's. Two isolated runs reproduced this hash.
@@ -264,7 +266,8 @@ describe("v0.8 search measurement alias", () => {
         // 917c16b76a800c614b0a6d82b5e53684d477aecedafd821962b30848fc4cf17c;
         // two new-stat runs agree with zero rejected actions.
         // The same Cyclops update moves this trace. Two isolated runs agree.
-        expect(digest("v0.8")).toBe("2d36376feb8acc96d825d1396ad6bfa5aaaccb05a699a58941c7d93096010c95");
+        // The 20 -> 19 armor change also moves the v0.8 trace. The control and both new runs agree.
+        expect(digest("v0.8")).toBe("05cb24920bcd4fe7c5d11135a845baf8b1e92c8e2e3ca45e8664e9957f5f8c3b");
     });
 
     it("takes an immediate kill before harder unfinished work", () => {

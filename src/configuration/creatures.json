@@ -1225,7 +1225,7 @@
             "hp": 75,
             "steps": 6,
             "initiative": 4,
-            "armor": 20,
+            "armor": 19,
             "attack_type": "RANGE",
             "attack": 20,
             "attack_damage_min": 19,

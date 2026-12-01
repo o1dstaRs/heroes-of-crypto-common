@@ -170,9 +170,11 @@ describe("config_provider", () => {
         expect(creature.shot_distance).toBe(6.5);
     });
 
-    it("loads Cyclops's attack profile", () => {
+    it("loads Cyclops's combat profile", () => {
         const creature = getCreatureConfig(PBTypes.TeamVals.RIGHT, "Might", "Cyclops", "cyclops_512", 1);
 
+        expect(creature.base_armor).toBe(19);
+        expect(creature.range_armor).toBe(19);
         expect(creature.base_attack).toBe(20);
         expect(creature.attack_damage_min).toBe(19);
         expect(creature.attack_damage_max).toBe(23);
