@@ -206,7 +206,7 @@ describe("v0.7 fixed archetype definitions", () => {
             ["Squire", 132],
             ["Berserker", 109],
             ["Healer", 40],
-            ["Satyr", 38], // 1,000 XP at the discounted 26.79 XP per creature.
+            ["Satyr", 40], // 1,000 XP at 25.6 XP per creature, rounded up.
             ["Crusader", 8],
             ["Hydra", 2],
         ]);
