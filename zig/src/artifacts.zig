@@ -115,6 +115,29 @@ pub inline fn luck(r: *const Rows) f64 {
     return sum;
 }
 
+test "Misfortune with Cursed Ward and Clover of Fortune" {
+    var state = std.mem.zeroes(st.State);
+    state.artifacts = true;
+    const unit = &state.units[0];
+    unit.team = st.Team.LEFT;
+    unit.init.luck = 7;
+    unit.buffs.push(.{ .id = .cursed_ward, .laps = 15, .power = 3, .src_y = 6 });
+    engine.adjustBaseStats(&state, unit);
+    try std.testing.expectEqual(@as(f64, 10), engine.getLuck(unit));
+
+    unit.debuffs.push(.{ .id = .misfortune, .laps = 3 });
+    engine.adjustBaseStats(&state, unit);
+    try std.testing.expectEqual(@as(f64, -10), engine.getLuck(unit));
+
+    unit.buffs.push(.{ .id = .clover_of_fortune, .laps = 15, .power = 10 });
+    engine.adjustBaseStats(&state, unit);
+    try std.testing.expectEqual(@as(f64, 0), engine.getLuck(unit));
+
+    unit.buffs.delete(.cursed_ward);
+    engine.adjustBaseStats(&state, unit);
+    try std.testing.expectEqual(@as(f64, 0), engine.getLuck(unit));
+}
+
 /// The MORALE block's artifact delta (on the shown morale, never the base): Cursed Ward's second stored property off,
 /// Crown of Command's first on, before the Madness / Morale / Dismorale locks and the clamp.
 pub noinline fn morale(u: *Unit, r: *const Rows) void {

@@ -11,11 +11,17 @@
 
 import { describe, expect, it } from "bun:test";
 
+import { ArtifactTier, Tier1Artifact, Tier2Artifact } from "../../src/artifacts/artifact_properties";
 import { LUCK_MAX_VALUE_TOTAL } from "../../src/constants";
 import { getSpellConfig } from "../../src/configuration/config_provider";
+import { GameActionEngine } from "../../src/engine/action_engine";
+import { FightStateManager } from "../../src/fights/fight_state_manager";
+import { PBTypes } from "../../src/generated/protobuf/v1/types";
+import { MoveHandler } from "../../src/handlers/move_handler";
+import { SceneLogMock } from "../../src/scene/scene_log_mock";
 import { Spell } from "../../src/spells/spell";
 import type { Unit } from "../../src/units/unit";
-import { createTestUnit } from "../helpers/combat";
+import { createCombatTestContext, createTestUnit, placeUnit } from "../helpers/combat";
 
 const spell = (faction: string, name: string): Spell =>
     new Spell({ spellProperties: getSpellConfig(faction, name), amount: 1 });
@@ -27,10 +33,8 @@ const cloverOfFortune = (): Spell => spell("System", "Clover of Fortune");
 const refresh = (unit: Unit, lap = 1): void => unit.adjustBaseStats(true, lap, 0, 0, 0, 0, 0);
 
 /**
- * Misfortune OWNS the target's luck: it is pinned to the floor for as long as the debuff lasts, and only a
- * luck buff (the Leprechaun's Luck Aura, the Clover of Fortune) trades that floor for a flat zero. Nothing
- * the unit does afterwards may lift it — not the Luck Shield a defending unit raises, not the per-turn luck
- * roll every lap brings.
+ * Misfortune pins luck for as long as the debuff lasts. Luck Blessing and Clover of Fortune settle it
+ * at zero. The lap roll and Luck Shield respect the pinned value.
  */
 describe("Misfortune pins luck", () => {
     it("drops a plain unit to the floor, whatever luck it started with", () => {
@@ -41,13 +45,46 @@ describe("Misfortune pins luck", () => {
         expect(unit.getLuck()).toBe(-LUCK_MAX_VALUE_TOTAL);
     });
 
-    it("is traded for exactly zero when the target is luck-buffed", () => {
-        const unit = createTestUnit({ name: "Squire", luck: 5 });
-        unit.applyBuff(cloverOfFortune(), 10);
-        unit.applyDebuff(misfortune());
-        refresh(unit);
+    it.each([
+        ["Clover of Fortune", Tier1Artifact.NO_ARTIFACT, Tier2Artifact.CLOVER_OF_FORTUNE, -5, 5, 0],
+        ["Cursed Ward", Tier1Artifact.CURSED_WARD, Tier2Artifact.NO_ARTIFACT, 7, 10, -10],
+        ["both artifacts", Tier1Artifact.CURSED_WARD, Tier2Artifact.CLOVER_OF_FORTUNE, -5, 8, 0],
+    ] as const)("sets the target's luck with %s", (_name, tier1, tier2, baseLuck, initialLuck, cursedLuck) => {
+        const { grid, unitsHolder, attackHandler } = createCombatTestContext();
+        const fightProperties = FightStateManager.getInstance().getFightProperties();
+        const { LEFT, RIGHT } = PBTypes.TeamVals;
+        const target = createTestUnit({ name: "Squire", team: LEFT, exp: 1, luck: baseLuck });
+        const caster = createTestUnit({ name: "Wandering Mage", team: RIGHT, exp: 1, spells: ["Chaos:Misfortune"] });
+        placeUnit(grid, unitsHolder, target, { x: 5, y: 3 });
+        placeUnit(grid, unitsHolder, caster, { x: 12, y: 8 });
+        fightProperties.setArtifactPerTeam(LEFT, ArtifactTier.TIER_1, tier1);
+        fightProperties.setArtifactPerTeam(LEFT, ArtifactTier.TIER_2, tier2);
+        unitsHolder.applyArtifacts(fightProperties);
+        unitsHolder.refreshStackPowerForAllUnits();
+        expect(target.getLuck()).toBe(initialLuck);
 
-        expect(unit.getLuck()).toBe(0);
+        fightProperties.startFight();
+        const engine = new GameActionEngine({
+            grid,
+            fightProperties,
+            unitsHolder,
+            attackHandler,
+            moveHandler: new MoveHandler(grid.getSettings(), grid, unitsHolder),
+            sceneLog: new SceneLogMock(),
+            getCurrentActiveUnitId: () => caster.getId(),
+        });
+        expect(
+            engine.apply({
+                type: "cast_spell",
+                casterId: caster.getId(),
+                targetId: target.getId(),
+                spellName: "Misfortune",
+            }).completed,
+        ).toBe(true);
+        expect(target.hasDebuffActive("Misfortune")).toBe(true);
+        expect(target.getLuck()).toBe(cursedLuck);
+        expect(target.applyLuckShield()).toBe(false);
+        expect(target.getLuck()).toBe(cursedLuck);
     });
 
     it("is not lifted by the Luck Shield a defending unit raises", () => {

@@ -1640,7 +1640,7 @@
             "name": "Misfortune",
             "level": 2,
             "desc": [
-                "Drops the affected unit's luck to its minimum. A luck-buffed target (Luck Blessing, Clover of Fortune) is reduced to 0 instead.",
+                "Sets the target's luck to -10, even with Cursed Ward alone. Luck Blessing or Clover of Fortune sets the target's luck to 0.",
                 "Lasts 3 laps."
             ],
             "target": "ANY_ENEMY",
