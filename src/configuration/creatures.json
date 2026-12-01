@@ -174,7 +174,7 @@
         },
         "Battle Mage": {
             "name": "Battle Mage",
-            "hp": 11,
+            "hp": 10,
             "steps": 3.4,
             "initiative": 2.1,
             "armor": 8,

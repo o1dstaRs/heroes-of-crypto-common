@@ -248,16 +248,14 @@ describe("Battle Mage spell configuration", () => {
         expect(amountForCreatureExperienceBudget("Battle Mage", STACK_EXPERIENCE_BUDGET, 30)).toBe(50);
     });
 
-    // The Battle Mage pays for its offensive book with the lowest armor of the level-2 casters. Its health
-    // returned from 26 -> 21 -> 19 -> 17 -> 14 -> 12 -> 11, so pin that balance value independently of the other
-    // casters.
-    it("is the softest-armoured level 2 caster with 11 health", () => {
+    // The offensive spellbook is balanced by low armor and health for a level-2 caster.
+    it("is the softest-armoured level 2 caster with 10 health", () => {
         const creatures = creaturesJson as unknown as Record<string, Record<string, { hp: number; armor: number }>>;
         const healer = creatures.Life.Healer;
         const satyr = creatures.Nature.Satyr;
 
         expect(battleMage.armor).toBeLessThan(Math.min(healer.armor, satyr.armor));
-        expect(battleMage.hp).toBe(11);
+        expect(battleMage.hp).toBe(10);
     });
 });
 

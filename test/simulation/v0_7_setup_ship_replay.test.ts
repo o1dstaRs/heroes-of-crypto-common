@@ -185,7 +185,10 @@ const REPLAY_SEEDS = [2147598935, 2147640168, 2147790257, 2147831490] as const;
 // The old-power control restores the previous digest; two new-power runs agree, with zero rejected
 // actions across all eight fights.
 // Previous digest: b3a86ddadb52d118d1c3312e4b481db4c4daa3bc140c443f5192d5dc8c2c0600.
-const EXPECTED_REPLAY_SHA256 = "057852b507a8f5e6345cc57696094d674659eeb2230e966348e9a673e829527f";
+// Re-pinned 2026-12-01 for Battle Mage health 11 -> 10. The 11 HP control reproduces the previous digest.
+// Both seats at seed 2147598935 change. Two independent runs agree with zero rejected actions.
+// Previous digest: 057852b507a8f5e6345cc57696094d674659eeb2230e966348e9a673e829527f.
+const EXPECTED_REPLAY_SHA256 = "1fcf1f04a5f0fae77f469bffa674cec547ae14aa5307b60cd0d1d971ef20a651";
 
 test("the shared production resolver preserves the terminal setup guard's full-trace replay digest", () => {
     const previousGate = process.env.V07_PLACEMENT_REVEAL;
