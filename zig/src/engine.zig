@@ -2680,7 +2680,7 @@ fn moveUnit(s: *State, ui: u8, path: []const Cell, target_cells: []const Cell, e
                 s.fight.rc_alt_unit = -1;
                 if (!server.sameRoute(r.cells, path, anchor)) {
                     if (walkDiffers(s, ui, r.cells, path, anchor, target_cells)) {
-                        s.server_unverified |= server.UNVERIFIED_ROUTE;
+                        s.server_unverified |= server.UNVERIFIED_ROUTE_WALK;
                     } else if (r.cells.len != path.len and u.ability(.rapid_charge) != null) {
                         // moved_route_cells differs from runMatch's: only a stationary strike this turn reads it.
                         s.fight.rc_alt_unit = ui;

@@ -813,7 +813,10 @@ export fn hoc_rollouts(eng: ?*Engine, handle: ?*const Handle, req_json: ?[*]cons
         e.fail("unsupported rollout: {s}", .{switch (err) {
             error.UnsupportedPolicy => "a unit without a policy had to play, or its policy needs a pass the port lacks",
             error.UnsupportedCapacity => "a capacity of the port was exceeded (unit slots, ids, lists, chance keys, or a summon without its id parts)",
-            error.UnsupportedServerRoute => "server mode reached a route the server oracle has not verified (a server route that changes the walk or the approach, a strike refused for want of a route, or a path-less approach the full map accepts)",
+            error.UnsupportedServerWalk => "server mode reached an unverified route (walk): the server's route changes what the move reads (its legality, Crusade's travelled count, or the Fire Wall cells entered)",
+            error.UnsupportedServerApproach => "server mode reached an unverified route (approach): the server's route to a strike changes what the approach reads",
+            error.UnsupportedServerRapidCharge => "server mode reached an unverified route (rapid charge): a stationary Rapid Charge strike reads a served route length that differs from the action's",
+            error.UnsupportedServerPathless => "server mode reached an unverified route (path-less approach): the full map accepts an approach runMatch refuses",
             error.UnsupportedServerZeroLap => "server mode reached a lap the server oracle has not verified (a lap left unmarked by a 0-damage statistic adds a narrowing lap)",
             error.UnsupportedServerObstacle => "server mode reached an obstacle strike the server oracle has not verified (its approach differs from the action's path, or the refreshed map cannot reach it)",
         }});

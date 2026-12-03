@@ -415,8 +415,12 @@ pub const Error = error{
     /// parts or template, the antithetic stream's key table).
     UnsupportedCapacity,
     /// Server mode reached a server-only path no oracle cohort has verified (State.server_unverified, server.zig): a
-    /// route (UNVERIFIED_ROUTE), a 0-damage lap (UNVERIFIED_ZERO_LAP), an obstacle strike (UNVERIFIED_OBSTACLE).
-    UnsupportedServerRoute,
+    /// route, by kind (UNVERIFIED_ROUTE_WALK / _APPROACH / _RAPID_CHARGE / _PATHLESS), a 0-damage lap
+    /// (UNVERIFIED_ZERO_LAP), an obstacle strike (UNVERIFIED_OBSTACLE).
+    UnsupportedServerWalk,
+    UnsupportedServerApproach,
+    UnsupportedServerRapidCharge,
+    UnsupportedServerPathless,
     UnsupportedServerZeroLap,
     UnsupportedServerObstacle,
 };
@@ -867,7 +871,10 @@ fn rolloutBody(s: *State, req: *const Request, cand: *const Candidate, r: u32, c
     if (ctl.expired()) return null;
     if (s.overflow) return error.UnsupportedCapacity;
     if (s.server_unverified != 0) {
-        if (s.server_unverified & server.UNVERIFIED_ROUTE != 0) return error.UnsupportedServerRoute;
+        if (s.server_unverified & server.UNVERIFIED_ROUTE_WALK != 0) return error.UnsupportedServerWalk;
+        if (s.server_unverified & server.UNVERIFIED_ROUTE_APPROACH != 0) return error.UnsupportedServerApproach;
+        if (s.server_unverified & server.UNVERIFIED_ROUTE_RAPID_CHARGE != 0) return error.UnsupportedServerRapidCharge;
+        if (s.server_unverified & server.UNVERIFIED_ROUTE_PATHLESS != 0) return error.UnsupportedServerPathless;
         if (s.server_unverified & server.UNVERIFIED_ZERO_LAP != 0) return error.UnsupportedServerZeroLap;
         return error.UnsupportedServerObstacle;
     }

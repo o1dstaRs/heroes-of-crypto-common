@@ -19,11 +19,13 @@ const Cell = st.Cell;
 /// matches every traced step and bank), flagged in State.server_unverified only where they decide something runMatch's
 /// path would not. A rollout that reaches one is refused (rollout.Error.UnsupportedServer*), so its bank stays in
 /// TypeScript instead of serving an unverified value:
-/// - UNVERIFIED_ROUTE: a move's server route that changes what the walk reads off it (its legality, the travelled
-///   count with Crusade, the lava flag, or the ordered Fire Wall cells it enters), the route's length read by a
-///   Rapid Charge strike (Fight.rc_alt_*), a path-bearing strike's route that changes what the approach reads (its
-///   length with Rapid Charge, the travelled count with Crusade, its last cell, a ground crossing of "B", the lava
-///   flag), and a path-less approach the full map accepts;
+/// - UNVERIFIED_ROUTE, the union of four kinds, each with its own refusal so the bot seats' fallback logs name it:
+///   UNVERIFIED_ROUTE_WALK, a move's server route that changes what the walk reads off it (its legality, the
+///   travelled count with Crusade, or the ordered Fire Wall cells it enters; a lava flag alone does not, the move
+///   plays the served route's); UNVERIFIED_ROUTE_RAPID_CHARGE, the route's length read by a Rapid Charge strike
+///   (Fight.rc_alt_*); UNVERIFIED_ROUTE_APPROACH, a path-bearing strike's route that changes what the approach reads
+///   (its length with Rapid Charge, the travelled count with Crusade, its last cell, a ground crossing of "B", the lava
+///   flag); UNVERIFIED_ROUTE_PATHLESS, a path-less approach the full map accepts;
 /// - UNVERIFIED_ZERO_LAP: a lap left unmarked by a 0-damage statistic (runMatch's holder marks it), flagged where its
 ///   extra narrowing lap changes the layers a narrowing lays or when the lava dries (Fight.zero_lap_extra);
 /// - UNVERIFIED_OBSTACLE: an obstacle strike whose provider approach differs from runMatch's, or that the refreshed map
@@ -33,9 +35,13 @@ const Cell = st.Cell;
 /// bot seats' own banks, and Zig matches them there; at obstacle strikes the provider's calls and their refresh match the
 /// server's call for call (kp_log against the oracle's provider log, the refresh changing stats there included). None
 /// of them is flagged.
-pub const UNVERIFIED_ROUTE: u8 = 1;
+pub const UNVERIFIED_ROUTE_WALK: u8 = 1;
 pub const UNVERIFIED_ZERO_LAP: u8 = 2;
 pub const UNVERIFIED_OBSTACLE: u8 = 4;
+pub const UNVERIFIED_ROUTE_APPROACH: u8 = 8;
+pub const UNVERIFIED_ROUTE_RAPID_CHARGE: u8 = 16;
+pub const UNVERIFIED_ROUTE_PATHLESS: u8 = 32;
+pub const UNVERIFIED_ROUTE: u8 = UNVERIFIED_ROUTE_WALK | UNVERIFIED_ROUTE_APPROACH | UNVERIFIED_ROUTE_RAPID_CHARGE | UNVERIFIED_ROUTE_PATHLESS;
 
 /// The travelled part of a route (travelledMovePath: without its leading base cell).
 pub fn travelledOf(r: []const Cell, base: Cell) []const Cell {
@@ -258,7 +264,7 @@ pub fn approach(s: *State, from: Cell, p: []const Cell, has_lava: bool, buf: *Ro
             const base = engine.baseCell(&s.units[@intCast(s.active)]);
             if (p.len == 0) {
                 // A path-less approach the full map accepts (runMatch refuses it): not seen by the oracle yet.
-                if (r != null and !(from.x == base.x and from.y == base.y)) s.server_unverified |= UNVERIFIED_ROUTE;
+                if (r != null and !(from.x == base.x and from.y == base.y)) s.server_unverified |= UNVERIFIED_ROUTE_PATHLESS;
                 return .{ .defined = true, .route = if (r != null) buf.slice() else null, .has_lava = if (r) |x| x.has_lava else false };
             }
             const found = r orelse return .{ .unreached = true };

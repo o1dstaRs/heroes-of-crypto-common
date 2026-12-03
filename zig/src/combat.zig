@@ -920,7 +920,7 @@ pub fn meleeAttack(s: *State, ai: u8, ti: u8, from: Cell, path: []const Cell, ev
     // strike, stationary ones too) and takes the server's route.
     var route_buf: server.RouteBuf = .{};
     const am = if (s.engine_mode == .server) server.approach(s, from, path, s.action_lava, &route_buf) else server.Approach.fromPath(path, s.action_lava);
-    if (s.engine_mode == .server and approachDiffers(s, ai, am, path)) s.server_unverified |= server.UNVERIFIED_ROUTE;
+    if (s.engine_mode == .server and approachDiffers(s, ai, am, path)) s.server_unverified |= server.UNVERIFIED_ROUTE_APPROACH;
     // An approach with a route must not walk a ground body over "B".
     const approaching = !(engine.baseCell(&s.units[ai]).x == from.x and engine.baseCell(&s.units[ai]).y == from.y);
     if (approaching) {
@@ -976,7 +976,7 @@ pub fn meleeAttack(s: *State, ai: u8, ti: u8, from: Cell, path: []const Cell, ev
     var ability_multiplier: f64 = 1;
     var rapid_cells: f64 = 1;
     if (stationary and att.moved_this_turn and att.moved_route_cells > 0) {
-        if (s.fight.rc_alt_unit == ai and s.fight.rc_alt_len != att.moved_route_cells) s.server_unverified |= server.UNVERIFIED_ROUTE;
+        if (s.fight.rc_alt_unit == ai and s.fight.rc_alt_len != att.moved_route_cells) s.server_unverified |= server.UNVERIFIED_ROUTE_RAPID_CHARGE;
         rapid_cells = att.moved_route_cells;
         ability_multiplier = abilities.rapidCharge(att, rapid_cells);
     } else if (am.defined) {
@@ -3176,7 +3176,7 @@ fn handleObstacleAttack(s: *State, ai: u8, tx: f64, ty: f64, from_opt: ?Cell, am
     if (att.has(.lightning_spin)) {
         var rapid_cells: f64 = 1;
         if (stationary and att.moved_this_turn and att.moved_route_cells > 0) {
-            if (s.fight.rc_alt_unit == ai and s.fight.rc_alt_len != att.moved_route_cells) s.server_unverified |= server.UNVERIFIED_ROUTE;
+            if (s.fight.rc_alt_unit == ai and s.fight.rc_alt_len != att.moved_route_cells) s.server_unverified |= server.UNVERIFIED_ROUTE_RAPID_CHARGE;
             rapid_cells = att.moved_route_cells;
         } else if (am.defined) {
             rapid_cells = if (am.route) |r| @floatFromInt(r.len) else 1;
