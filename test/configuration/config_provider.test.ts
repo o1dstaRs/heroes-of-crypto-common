@@ -264,11 +264,12 @@ describe("config_provider", () => {
         const creature = getCreatureConfig(PBTypes.TeamVals.RIGHT, "Chaos", "Abomination", "abomination_512", 0, 1000);
 
         // The requested one-unit tank profile remains one creature per 1,000 XP.
-        expect(creature.max_hp).toBe(525);
+        expect(creature.hp).toBe(530);
+        expect(creature.max_hp).toBe(530);
         expect(creature.steps).toBe(4.2);
         expect(creature.initiative).toBe(3.3);
-        // Owner balance pass 2026-11-05: armor 45 -> 47.
-        expect(creature.base_armor).toBe(47);
+        expect(creature.base_armor).toBe(48);
+        expect(creature.range_armor).toBe(48);
         expect(creature.base_attack).toBe(22);
         expect(creature.exp).toBe(1000);
         expect(creature.amount_alive).toBe(1);
