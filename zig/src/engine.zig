@@ -2106,7 +2106,6 @@ fn activateNextUnit(s: *State, ui: u8) Activation {
     const u = &s.units[ui];
     u.moved_this_turn = false;
     u.moved_route_cells = 0;
-    s.fight.rc_alt_unit = -1;
     u.on_hourglass = false;
     // startTurn's timers are not modelled; stacksToAct refreshes the team counts.
     for ([_]u8{ Team.LEFT, Team.RIGHT }) |side| {
@@ -2350,7 +2349,6 @@ pub fn completeTurn(s: *State, ui: u8, hourglass: bool, skip: bool, events: *Eve
     refreshStackPowerForAllUnits(s);
     u.moved_this_turn = false;
     u.moved_route_cells = 0;
-    s.fight.rc_alt_unit = -1;
     events.push(.turn_completed, u.uid);
 }
 
@@ -2630,7 +2628,7 @@ fn walkFacts(s: *const State, u: *const Unit, route: []const Cell, anchor: Cell)
 
 /// Server mode: whether the server's route decides the move differently from the action's path. Two refused routes
 /// decide nothing. For legal moves, Crusade reads the travelled count. Fire Wall burns read the ordered cells entered.
-/// Rapid Charge reads the route's length later (Fight.rc_alt_*). A different lava flag is not a difference: the move
+/// Rapid Charge reads the served route's length (moved_route_cells). A different lava flag is not a difference: the move
 /// plays the served route's own (route_lava = r.has_lava, as the server's knownMoveRoute does), which Made of Fire and
 /// Lava Striders read (artifacts.lavaRoute). Server-path shadow, 12/2026: 3,780 banks, 0 mismatched; keeping the
 /// action's flag instead mismatches.
@@ -2677,15 +2675,10 @@ fn moveUnit(s: *State, ui: u8, path: []const Cell, target_cells: []const Cell, e
             .runmatch => {},
             .rejected => return error.Rejected,
             .route => |r| {
-                s.fight.rc_alt_unit = -1;
-                if (!server.sameRoute(r.cells, path, anchor)) {
-                    if (walkDiffers(s, ui, r.cells, path, anchor, target_cells)) {
-                        s.server_unverified |= server.UNVERIFIED_ROUTE_WALK;
-                    } else if (r.cells.len != path.len and u.ability(.rapid_charge) != null) {
-                        // moved_route_cells differs from runMatch's: only a stationary strike this turn reads it.
-                        s.fight.rc_alt_unit = ui;
-                        s.fight.rc_alt_len = @floatFromInt(path.len);
-                    }
+                // A different length is not a difference: moved_route_cells takes the served route's, as the server's
+                // setMovedRouteCellsThisTurn does, and a stationary Rapid Charge strike this turn reads that.
+                if (!server.sameRoute(r.cells, path, anchor) and walkDiffers(s, ui, r.cells, path, anchor, target_cells)) {
+                    s.server_unverified |= server.UNVERIFIED_ROUTE_WALK;
                 }
                 route = r.cells;
                 route_lava = r.has_lava;

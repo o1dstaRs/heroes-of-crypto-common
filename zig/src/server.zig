@@ -19,11 +19,11 @@ const Cell = st.Cell;
 /// matches every traced step and bank), flagged in State.server_unverified only where they decide something runMatch's
 /// path would not. A rollout that reaches one is refused (rollout.Error.UnsupportedServer*), so its bank stays in
 /// TypeScript instead of serving an unverified value:
-/// - UNVERIFIED_ROUTE, the union of four kinds, each with its own refusal so the bot seats' fallback logs name it:
+/// - UNVERIFIED_ROUTE, the union of three kinds, each with its own refusal so the bot seats' fallback logs name it:
 ///   UNVERIFIED_ROUTE_WALK, a move's server route that changes what the walk reads off it (its legality, the
 ///   travelled count with Crusade, or the ordered Fire Wall cells it enters; a lava flag alone does not, the move
-///   plays the served route's); UNVERIFIED_ROUTE_RAPID_CHARGE, the route's length read by a Rapid Charge strike
-///   (Fight.rc_alt_*); UNVERIFIED_ROUTE_APPROACH, a path-bearing strike's route that changes what the approach reads
+///   plays the served route's, and a length alone does not: a stationary Rapid Charge strike reads the served route's
+///   moved_route_cells, as the server does); UNVERIFIED_ROUTE_APPROACH, a path-bearing strike's route that changes what the approach reads
 ///   (its length with Rapid Charge, the travelled count with Crusade, its last cell, a ground crossing of "B", the lava
 ///   flag); UNVERIFIED_ROUTE_PATHLESS, a path-less approach the full map accepts;
 /// - UNVERIFIED_ZERO_LAP: a lap left unmarked by a 0-damage statistic (runMatch's holder marks it), flagged where its
@@ -39,9 +39,8 @@ pub const UNVERIFIED_ROUTE_WALK: u8 = 1;
 pub const UNVERIFIED_ZERO_LAP: u8 = 2;
 pub const UNVERIFIED_OBSTACLE: u8 = 4;
 pub const UNVERIFIED_ROUTE_APPROACH: u8 = 8;
-pub const UNVERIFIED_ROUTE_RAPID_CHARGE: u8 = 16;
 pub const UNVERIFIED_ROUTE_PATHLESS: u8 = 32;
-pub const UNVERIFIED_ROUTE: u8 = UNVERIFIED_ROUTE_WALK | UNVERIFIED_ROUTE_APPROACH | UNVERIFIED_ROUTE_RAPID_CHARGE | UNVERIFIED_ROUTE_PATHLESS;
+pub const UNVERIFIED_ROUTE: u8 = UNVERIFIED_ROUTE_WALK | UNVERIFIED_ROUTE_APPROACH | UNVERIFIED_ROUTE_PATHLESS;
 
 /// The travelled part of a route (travelledMovePath: without its leading base cell).
 pub fn travelledOf(r: []const Cell, base: Cell) []const Cell {

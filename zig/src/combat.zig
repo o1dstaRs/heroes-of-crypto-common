@@ -976,7 +976,6 @@ pub fn meleeAttack(s: *State, ai: u8, ti: u8, from: Cell, path: []const Cell, ev
     var ability_multiplier: f64 = 1;
     var rapid_cells: f64 = 1;
     if (stationary and att.moved_this_turn and att.moved_route_cells > 0) {
-        if (s.fight.rc_alt_unit == ai and s.fight.rc_alt_len != att.moved_route_cells) s.server_unverified |= server.UNVERIFIED_ROUTE_RAPID_CHARGE;
         rapid_cells = att.moved_route_cells;
         ability_multiplier = abilities.rapidCharge(att, rapid_cells);
     } else if (am.defined) {
@@ -3176,7 +3175,6 @@ fn handleObstacleAttack(s: *State, ai: u8, tx: f64, ty: f64, from_opt: ?Cell, am
     if (att.has(.lightning_spin)) {
         var rapid_cells: f64 = 1;
         if (stationary and att.moved_this_turn and att.moved_route_cells > 0) {
-            if (s.fight.rc_alt_unit == ai and s.fight.rc_alt_len != att.moved_route_cells) s.server_unverified |= server.UNVERIFIED_ROUTE_RAPID_CHARGE;
             rapid_cells = att.moved_route_cells;
         } else if (am.defined) {
             rapid_cells = if (am.route) |r| @floatFromInt(r.len) else 1;
