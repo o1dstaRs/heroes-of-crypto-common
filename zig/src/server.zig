@@ -20,7 +20,7 @@ const Cell = st.Cell;
 /// path would not. A rollout that reaches one is refused (rollout.Error.UnsupportedServer*), so its bank stays in
 /// TypeScript instead of serving an unverified value:
 /// - UNVERIFIED_ROUTE: a move's server route that changes what the walk reads off it (its legality, the travelled
-///   count with Crusade, the lava flag, or any cell on a board with burning cells), the route's length read by a
+///   count with Crusade, the lava flag, or the ordered Fire Wall cells it enters), the route's length read by a
 ///   Rapid Charge strike (Fight.rc_alt_*), a path-bearing strike's route that changes what the approach reads (its
 ///   length with Rapid Charge, the travelled count with Crusade, its last cell, a ground crossing of "B", the lava
 ///   flag), and a path-less approach the full map accepts;

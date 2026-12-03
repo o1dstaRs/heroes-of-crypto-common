@@ -2628,17 +2628,28 @@ fn walkFacts(s: *const State, u: *const Unit, route: []const Cell, lava: bool, a
     return .{ .legal = legal, .len = route.len, .travelled = travelled.len, .lava = lava };
 }
 
-/// Server mode: whether the server's route decides the move differently from the action's path. Both refused decide
-/// nothing; past legality only Crusade reads the travelled count, only Made of Fire the lava flag, and with burning
-/// cells any other cell can change the burn. The route's length is read later, by Rapid Charge alone (Fight.rc_alt_*).
-fn walkDiffers(s: *const State, u: *const Unit, route: []const Cell, route_lava: bool, path: []const Cell, anchor: Cell) bool {
+/// Server mode: whether the server's route decides the move differently from the action's path. Two refused routes
+/// decide nothing. For legal moves, Crusade reads the travelled count and Made of Fire reads the lava flag.
+/// Fire Wall burns read the ordered cells entered. Rapid Charge reads the route's length later (Fight.rc_alt_*).
+fn walkDiffers(s: *const State, ui: u8, route: []const Cell, route_lava: bool, path: []const Cell, anchor: Cell, target: []const Cell) bool {
+    const u = &s.units[ui];
     const a = walkFacts(s, u, route, route_lava, anchor);
     const b = walkFacts(s, u, path, s.action_lava, anchor);
     if (!a.legal and !b.legal) return false;
     if (a.legal != b.legal) return true;
     if (a.travelled != b.travelled and u.ability(.crusade) != null) return true;
     if ((s.artifacts or s.fire_walkers) and a.lava != b.lava) return true;
-    return s.fight.n_fire != 0;
+    if (s.fight.n_fire == 0) return false;
+    const start = unitCells(u);
+    var actual: Swept = .{};
+    var proposed: Swept = .{};
+    burningCellsEntered(s, ui, start.slice(), server.travelledOf(route, anchor), target, false, &actual);
+    burningCellsEntered(s, ui, start.slice(), server.travelledOf(path, anchor), target, false, &proposed);
+    if (actual.len != proposed.len) return true;
+    for (actual.slice(), proposed.slice()) |x, y| {
+        if (x.x != y.x or x.y != y.y) return true;
+    }
+    return false;
 }
 
 fn moveUnit(s: *State, ui: u8, path: []const Cell, target_cells: []const Cell, events: *Events) Reject!void {
@@ -2666,7 +2677,7 @@ fn moveUnit(s: *State, ui: u8, path: []const Cell, target_cells: []const Cell, e
             .route => |r| {
                 s.fight.rc_alt_unit = -1;
                 if (!server.sameRoute(r.cells, path, anchor)) {
-                    if (walkDiffers(s, u, r.cells, r.has_lava, path, anchor)) {
+                    if (walkDiffers(s, ui, r.cells, r.has_lava, path, anchor, target_cells)) {
                         s.server_unverified |= server.UNVERIFIED_ROUTE;
                     } else if (r.cells.len != path.len and u.ability(.rapid_charge) != null) {
                         // moved_route_cells differs from runMatch's: only a stationary strike this turn reads it.
@@ -3896,4 +3907,49 @@ pub fn apply(s: *State, action: rec.Action, events: *Events) bool {
         }
     }
     return ok;
+}
+
+test "server move guard compares the ordered Fire Wall entries" {
+    var s: State = undefined;
+    s.fight = .{};
+    s.grid.terrain = .{};
+    s.grid.board = .{.{st.EMPTY} ** st.GRID} ** st.GRID;
+    s.artifacts = false;
+    s.fire_walkers = false;
+    s.action_lava = false;
+
+    const anchor: Cell = .{ .x = 5, .y = 5 };
+    const position = positionForCell(5, 5);
+    const unit = &s.units[0];
+    unit.fw = 1;
+    unit.fh = 1;
+    unit.movement_type = st.Movement.WALK;
+    unit.pos_x = position[0];
+    unit.pos_y = position[1];
+    unit.steps = 8;
+    unit.steps_mod = 0;
+    unit.ability_mask = 0;
+
+    const target = [_]Cell{.{ .x = 8, .y = 5 }};
+    const east_first = [_]Cell{
+        anchor,              .{ .x = 6, .y = 5 }, .{ .x = 6, .y = 6 },
+        .{ .x = 7, .y = 6 }, target[0],
+    };
+    const north_first = [_]Cell{
+        anchor,              .{ .x = 5, .y = 6 }, .{ .x = 6, .y = 6 },
+        .{ .x = 6, .y = 5 }, .{ .x = 7, .y = 5 }, target[0],
+    };
+
+    s.fight.n_fire = 1;
+    s.fight.fire_cells[8] = 1 << 5;
+    try std.testing.expect(!walkDiffers(&s, 0, &east_first, false, &north_first, anchor, &target));
+
+    s.fight.fire_cells[8] = 0;
+    s.fight.fire_cells[5] = 1 << 6;
+    try std.testing.expect(walkDiffers(&s, 0, &east_first, false, &north_first, anchor, &target));
+
+    s.fight.n_fire = 2;
+    s.fight.fire_cells[5] = 0;
+    s.fight.fire_cells[6] = (1 << 5) | (1 << 6);
+    try std.testing.expect(walkDiffers(&s, 0, &east_first, false, &north_first, anchor, &target));
 }
