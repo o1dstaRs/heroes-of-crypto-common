@@ -100,6 +100,19 @@ deep search's budget to a third.
 Shadow mode with `HOC_NATIVE_FIXTURE_DIR` and `LIVE=1` regenerates the library's self-test fixture: on seed 24300000
 (`KEEP=B13`, rate 0.4) it reproduces `zig/src/selftest/{state,requests,expected}.json` byte for byte.
 
+## Keeping the port in step
+
+A native rollout plays the v0.8 policy that `zig/src/v08` ports, so a change to that TypeScript which the port does not
+follow makes native rollouts play differently from TypeScript, with no error and every action still legal. Common
+`f7dac365` (2026-11-28) added the Cowardice pin of the last enemy shooter to v0.8's Cemetery pass. The port followed it
+only on 2026-12-04, so native rollouts on the servers played that endgame differently in between.
+
+`zig/src/v08/policy.zig`'s `MIRRORED_LEDGER` records the A19 source ledger pin (`V08_A19_SOURCE_LEDGER`) of each
+TypeScript source the port mirrors: `v0_8.ts`, `candidates.ts`, `v0_2.ts`, `v0_4.ts`, `last_fuse_estimate.ts` and
+`grid_math.ts`. `test/simulation/native_v08_mirrors.test.ts` fails when one of those pins moves without the table. A change
+to one of those files then needs its port in `src/v08`, or a check that it does not change what a rollout plays, before
+the new sha256 goes into the table. The guard runs only in the test suite, so nothing changes at runtime.
+
 ## Verification (2026-11-26, M4 Max, offline deterministic work, sentinels throwing)
 
 Library built from common 1e8a0f50 (ABI 3; src/v08 covers batches 1-5, the wave-1 casts and the live artifacts):

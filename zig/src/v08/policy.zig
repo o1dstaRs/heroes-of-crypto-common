@@ -15,6 +15,22 @@ const lv6 = @import("lv6.zig");
 const lv7 = @import("lv7.zig");
 const lv8 = @import("lv8.zig");
 
+/// The A19 source ledger pins (src/ai/versions/v0_8_a19_profile.ts V08_A19_SOURCE_LEDGER) of the TypeScript this port
+/// mirrors, at the version it mirrors. test/simulation/native_v08_mirrors.test.ts fails when one of these pins moves
+/// without this table: port the TypeScript change into src/v08 (or confirm it does not change what a rollout plays),
+/// then copy the new sha256 here. Only that test reads it, so nothing changes at runtime. It exists because common
+/// f7dac365 changed v0_8.ts's Cemetery pass without the port, and native rollouts silently left TypeScript's from
+/// 2026-11-28 until the port caught up.
+pub const MirroredPin = struct { role: []const u8, sha256: []const u8 };
+pub const MIRRORED_LEDGER = [_]MirroredPin{
+    .{ .role = "native-v08-combat", .sha256 = "40cc306de66f13184a9da73dda79040d2604839bc9ed4b7a33986d02a282909a" }, // src/ai/versions/v0_8.ts
+    .{ .role = "last-fuse-catalog", .sha256 = "feceda7ef44f7ba356c015247b40f3cec61e1231c8821a94a10a43b46fb8e7f4" }, // src/ai/candidates.ts
+    .{ .role = "ranged-target-selection", .sha256 = "f47adcd3f056d8b834d49e95b60aa5d701355206c310ed6613725341f4471302" }, // src/ai/versions/v0_2.ts
+    .{ .role = "ranged-action-validation", .sha256 = "171ef6adfa1c4efb14b89caed09c0e3701829fe3ed957be9d618906003116a8f" }, // src/ai/versions/v0_4.ts
+    .{ .role = "last-fuse-estimates", .sha256 = "c30b7fefd4174b5e9062e4fec0e608da9ef42d7e61d7f342cb651e499a8926f0" }, // src/ai/last_fuse_estimate.ts
+    .{ .role = "player-ranged-aim", .sha256 = "c2032e7689700e930e90f890bd9e8dc1cb3835945dbcb9817470ac455a2947c9" }, // src/grid/grid_math.ts
+};
+
 /// Observes each level's output: its name (the recorder's layer names: "v0.1" ... "v0.7", then the v0.8 passes),
 /// its actions and the random state on entry and return.
 pub const LayerHook = struct {
