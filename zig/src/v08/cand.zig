@@ -87,6 +87,9 @@ pub const Options = struct {
     max_throws: usize = 0,
     /// throughShotFreeAim: a Through Shot also proposes free lines aimed at world points (v0.8's splash pass).
     through_free_aim: bool = false,
+    /// retainMoveCandidateBeforeCap as lv8's Cowardice pin passes it (pinsShooter): only a move whose body touches these
+    /// cells is kept, before the destination cap and the incumbent enrichment.
+    pin_cells: ?[]const Cell = null,
 };
 
 pub const MAX = 64;
@@ -1102,6 +1105,11 @@ const Gen = struct {
         for (mp.known(), 0..) |*r, i| {
             if (sameCell(r.cell, base)) continue;
             if (!ai.canLandAt(self.c.s, self.c.ui, r.cell)) continue;
+            // retainMoveCandidateBeforeCap: the move's targetCells (its body at the route's cell) must touch the cells.
+            if (self.opt.pin_cells) |pin| {
+                const body = self.bodyAt(r.cell);
+                if (!ai.adjacent(body.slice(), pin)) continue;
+            }
             routes[n] = @intCast(i);
             n += 1;
         }

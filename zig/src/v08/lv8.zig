@@ -1639,13 +1639,19 @@ pub fn decide(c: *ai.Ctx, out: *ai.Decision) bool {
     return true;
 }
 
-/// prioritizeV08CemeteryObstacleAttack: with a standing scattered stone and no committed attack, strike or cast, the
-/// best direct attack, else a stone strike, else the decision.
+/// prioritizeV08CemeteryObstacleAttack: with a standing scattered stone and no committed strike, shot, area throw or
+/// cast, the Cowardice pin of the last shooter (pinLastShooter); then a decision with a stone strike stays; otherwise
+/// the best direct attack, else a stone strike, else the decision.
 pub fn cemetery(c: *ai.Ctx, in: *const ai.Decision, out: *ai.Decision) bool {
     const t = &c.s.grid.terrain;
-    // V08_POSTURE_PROTECTED_ACTION_TYPES: a strike, a shot, an area throw, an obstacle attack or a cast.
-    const protected = util.combatAction(in);
+    // V08_POSTURE_PROTECTED_ACTION_TYPES other than an obstacle attack: a strike, a shot, an area throw or a cast.
+    const protected = util.strikes(in) or util.has(in, .area_throw_attack);
     if (t.n_layout == 0 or t.standing == 0 or protected) {
+        util.copyDecision(out, in);
+        return true;
+    }
+    if (pinLastShooter(c, in, out)) |done| return done;
+    if (util.has(in, .obstacle_attack)) {
         util.copyDecision(out, in);
         return true;
     }
@@ -1662,6 +1668,78 @@ pub fn cemetery(c: *ai.Ctx, in: *const ai.Decision, out: *ai.Decision) bool {
     };
     util.copyDecision(out, in);
     return true;
+}
+
+/// isV08PureAdvanceDecision: a move, and nothing but moves and attack-type selections.
+fn pureAdvance(d: *const ai.Decision) bool {
+    var moved = false;
+    for (d.slice()) |a| switch (a) {
+        .move_unit => moved = true,
+        .select_attack_type => {},
+        else => return false,
+    };
+    return moved;
+}
+
+/// pinsShooter: some move lands a body (its targetCells, else the body at its path's end) next to the `pin` cells.
+fn movePins(u: *const st.Unit, d: *const ai.Decision, pin: []const rec.Cell) bool {
+    for (d.slice()) |a| switch (a) {
+        .move_unit => |m| {
+            var buf: engine.Cells = .{};
+            const cells: []const rec.Cell = if (m.target_cells.len > 0) m.target_cells else if (m.path.len > 0) blk: {
+                buf = gridFootprint(u, m.path[m.path.len - 1]);
+                break :blk buf.slice();
+            } else &.{};
+            if (ai.adjacent(cells, pin)) return true;
+        },
+        else => {},
+    };
+    return false;
+}
+
+/// pinLastShooterUnderCowardice (common f7dac365): Cowardice bars a melee unit from striking a stack with more
+/// cumulative hp, but a legal move can still pin the last enemy when it is an armed shooter. It applies to a unit that
+/// can move, is not range-capable and carries Cowardice, against exactly one living enemy that is range-capable with
+/// shots left and has more cumulative hp, with no Fire Wall burning and no ally already next to it. The incumbent stays
+/// when it is a pure advance that already pins; otherwise the first move of the boundary census (no stone strikes)
+/// kept by the pin before the one-destination cap. Null: the rule does not apply (or found no pinning move); false: the
+/// census is incomplete.
+fn pinLastShooter(c: *ai.Ctx, in: *const ai.Decision, out: *ai.Decision) ?bool {
+    const s = c.s;
+    const u = c.unit();
+    if (!u.canMove() or engine.isRangeCapable(u) or !engine.cowardly(s, u)) return null;
+    var last: ?u8 = null;
+    for (s.holderOrder()) |k| {
+        const e = &s.units[k];
+        if (!e.in_holder or e.team == u.team or e.isDead()) continue;
+        if (last != null) return null;
+        last = k;
+    }
+    const enemy = &s.units[last orelse return null];
+    // hasStatusApplied("Hidden") reads effects and debuffs. Hidden is a buff, so this term never stops TypeScript.
+    if (!engine.isRangeCapable(enemy) or engine.getRangeShots(enemy) <= 0 or engine.hasDebuff(enemy, .hidden) or
+        engine.cumulativeHp(u) >= engine.cumulativeHp(enemy) or s.fight.n_fire > 0) return null;
+    const pin = engine.unitCells(enemy);
+    for (s.holderOrder()) |k| {
+        const a = &s.units[k];
+        if (!a.in_holder or a.team != u.team or a.isDead()) continue;
+        const cells = engine.unitCells(a);
+        if (ai.adjacent(cells.slice(), pin.slice())) return null;
+    }
+    if (pureAdvance(in) and movePins(u, in, pin.slice())) {
+        util.copyDecision(out, in);
+        return true;
+    }
+    var opt = cand.BOUNDARY;
+    opt.pin_cells = pin.slice();
+    var set: cand.Set = .{};
+    cand.enumerate(c, in, opt, &set);
+    if (set.incomplete) return false;
+    for (set.slice(), 0..) |*cd, i| if (cd.kind == .move) {
+        take(out, &set, i);
+        return true;
+    };
+    return null;
 }
 
 /// Runs one ported pass on `in`; false when the pass is not ported yet, or met a term it cannot follow exactly
