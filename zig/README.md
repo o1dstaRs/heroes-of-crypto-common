@@ -29,7 +29,7 @@ Zig plays whole battles that match the TypeScript `runMatch` step for step, for 
   Fireball (Fire Strike's gate and trajectory, then the blast: the unit it burst on, then the living units on the impact
   cell and its ring, allies too, the caster spared) and Fireforged Sword (the cast buff, and its FIRE burn of the hit's
   damage after every damaging hit its holder lands, at the twelve sites of attack_handler.ts with their own kill and
-  morale rules) and Misfortune (the first debuff spell: handleMagicAttack's magic-resist save, the Absorb Penalties
+  morale rules; the wielder is the burn's attacker, so a Triumphant Roar wielder's killing burn rallies its team) and Misfortune (the first debuff spell: handleMagicAttack's magic-resist save, the Absorb Penalties
   redirect and the always-drawn mirror roll; the holder's luck pinned at -10, or 0 when luck-buffed, with no lap roll
   and Luck Shield held) and Smoke (a neutral store of smoked cells: the 3x3 or nothing, laps + 1, re-smoked in place,
   ticked at the lap flip before the vines, dispelled by every arrival on its cells; a shot whose ray crossed smoke at or

@@ -12,5 +12,6 @@ test {
     _ = @import("rollout.zig");
     _ = @import("ffi.zig");
     _ = @import("artifacts.zig");
+    _ = @import("combat.zig");
     _ = @import("scope.zig");
 }

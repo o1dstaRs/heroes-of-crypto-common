@@ -242,8 +242,9 @@ fn swordDamage(to: *const Unit, base: f64, power: f64) f64 {
 const Burn = struct { killed: bool = false, wielder_died: bool = false };
 
 /// processFireforgedSwordAbility: a living victim of a holder takes the burn (the buff's power when finite and positive)
-/// as FIRE damage with no break roll (an Ember Covenant ring blocks it and stays), the damage statistic row, and a
-/// killing burn records the wielder's Last Fuse. Then applyMagicMirrorDamage: a victim holding a Magic Mirror buff
+/// as FIRE damage with no break roll from the wielder (an Ember Covenant ring blocks it and stays; a killing burn by a
+/// Triumphant Roar wielder rallies its team), the damage statistic row, and a killing burn records the wielder's Last
+/// Fuse. Then applyMagicMirrorDamage: a victim holding a Magic Mirror buff
 /// reflects floor(burn x its buff power / 100) onto a living wielder, through the wielder's Heavy Armor, element and
 /// magic resist, as FIRE with no break roll and no Last Fuse source (its own team).
 fn swordBurn(s: *State, from_i: u8, to_i: u8, base: f64) Burn {
@@ -253,7 +254,7 @@ fn swordBurn(s: *State, from_i: u8, to_i: u8, base: f64) Burn {
     const power: f64 = if (std.math.isFinite(sword.power) and sword.power > 0) sword.power else 0;
     const burn = swordDamage(to, base, power);
     if (burn <= 0) return .{};
-    const dealt = engine.applyDamageElement(s, to_i, burn, 0, false, st.Element.FIRE);
+    const dealt = engine.applyDamageFrom(s, to_i, burn, 0, false, st.Element.FIRE, from_i);
     engine.markDamageLap(s, dealt);
     if (s.artifacts and to.isDead()) artifacts.recordFatal(s, to_i, dealt, from_i);
     var out: Burn = .{ .killed = to.isDead() };
@@ -270,6 +271,28 @@ fn swordBurn(s: *State, from_i: u8, to_i: u8, base: f64) Burn {
         }
     }
     return out;
+}
+
+test "a killing sword burn by a Triumphant Roar wielder rallies its team" {
+    var state = std.mem.zeroes(State);
+    state.swords = true;
+    const wielder = &state.units[0];
+    wielder.team = st.Team.LEFT;
+    wielder.amount_alive = 3;
+    wielder.hp = 50;
+    wielder.max_hp = 50;
+    wielder.ability_mask |= st.AbilityId.triumphant_roar.bit();
+    wielder.buffs.push(.{ .id = .fireforged_sword, .laps = 15, .power = 50 });
+    const victim = &state.units[1];
+    victim.team = st.Team.RIGHT;
+    victim.amount_alive = 1;
+    victim.hp = 10;
+    victim.max_hp = 10;
+
+    // fireforged_sword_ability.ts passes the wielder as the attacker of the burn.
+    const b = swordBurn(&state, 0, 1, 40);
+    try std.testing.expect(b.killed);
+    try std.testing.expect(victim.killed_by_triumphant_roar);
 }
 
 /// A single-target burn (the blow, the second punch, the shots, the responses): a kill joins `died` once and its
