@@ -1510,13 +1510,85 @@ pub fn traceRay(sx_in: f64, sy_in: f64, ex_in: f64, ey_in: f64) Ray {
     return ray;
 }
 
-/// traceRay into `ray` (the hot callers' form: a 1.5 KB Ray built by value was stored blank, then copied out).
+/// The ray memo: a per-thread, direct-mapped cache of traced rays. A ray is a pure function of its four rounded
+/// endpoints (no board state), so a hit replays exactly the cells and pixels the trace computes. Every endpoint is an
+/// integer within the field, so a hit packs into four i16s. `ray_memo_verify` (a verification build) recomputes every
+/// hit and panics on any difference.
+const ray_memo_verify = false;
+const RAY_MEMO_BITS = 10;
+const RAY_MEMO_SLOTS = 1 << RAY_MEMO_BITS;
+const RayMemoHit = struct { cx: i16, cy: i16, x: i16, y: i16 };
+const RayMemo = struct {
+    /// 0 is an empty slot: a stored key always has a non-zero endpoint (a point ray is never stored).
+    keys: [RAY_MEMO_SLOTS]u64 = [_]u64{0} ** RAY_MEMO_SLOTS,
+    lens: [RAY_MEMO_SLOTS]u8 = undefined,
+    hits: [RAY_MEMO_SLOTS][64]RayMemoHit = undefined,
+};
+threadlocal var ray_memo: RayMemo = .{};
+/// Verification builds only: traces through the memo and its hits, reported on stderr every 2^16 traces.
+threadlocal var ray_memo_stats: [2]u64 = .{ 0, 0 };
+
+inline fn rayMemoCount(found: bool) void {
+    if (!ray_memo_verify) return;
+    ray_memo_stats[0] += 1;
+    if (found) ray_memo_stats[1] += 1;
+    if (ray_memo_stats[0] & ((1 << 16) - 1) == 0)
+        std.debug.print("ray memo: {d} traces, {d} hits\n", .{ ray_memo_stats[0], ray_memo_stats[1] });
+}
+
+/// A rounded endpoint as the memo's i16, or null to bypass the memo: outside ±16384, NaN, or -0 (a -0 start would put
+/// -0 pixels in the ray, which an i16 cannot keep).
+inline fn rayMemoCoord(v: f64) ?u16 {
+    if (!(v >= -16384 and v <= 16384)) return null;
+    if (v == 0 and std.math.signbit(v)) return null;
+    return @bitCast(@as(i16, @intFromFloat(v)));
+}
+
+/// traceRay into `ray` (the hot callers' form: a 1.5 KB Ray built by value was stored blank, then copied out),
+/// through the ray memo.
 pub fn traceRayInto(ray: *Ray, sx_in: f64, sy_in: f64, ex_in: f64, ey_in: f64) void {
-    ray.len = 0;
     const sx = js.round(sx_in);
     const sy = js.round(sy_in);
     const ex = js.round(ex_in);
     const ey = js.round(ey_in);
+    if (sx == ex and sy == ey) return traceRayRounded(ray, sx, sy, ex, ey);
+    const k_sx = rayMemoCoord(sx) orelse return traceRayRounded(ray, sx, sy, ex, ey);
+    const k_sy = rayMemoCoord(sy) orelse return traceRayRounded(ray, sx, sy, ex, ey);
+    const k_ex = rayMemoCoord(ex) orelse return traceRayRounded(ray, sx, sy, ex, ey);
+    const k_ey = rayMemoCoord(ey) orelse return traceRayRounded(ray, sx, sy, ex, ey);
+    const key = (@as(u64, k_sx) << 48) | (@as(u64, k_sy) << 32) | (@as(u64, k_ex) << 16) | @as(u64, k_ey);
+    const slot: usize = @intCast((key *% 0x9E3779B97F4A7C15) >> (64 - RAY_MEMO_BITS));
+    const memo = &ray_memo;
+    rayMemoCount(memo.keys[slot] == key);
+    if (memo.keys[slot] == key) {
+        const n = memo.lens[slot];
+        for (memo.hits[slot][0..n], ray.items[0..n]) |h, *out| {
+            out.* = .{ .cell = .{ .x = h.cx, .y = h.cy }, .x = @floatFromInt(h.x), .y = @floatFromInt(h.y) };
+        }
+        ray.len = n;
+        if (ray_memo_verify) {
+            var fresh: Ray = undefined;
+            traceRayRounded(&fresh, sx, sy, ex, ey);
+            if (fresh.len != ray.len) @panic("ray memo: length differs");
+            for (fresh.items[0..fresh.len], ray.items[0..ray.len]) |a, b| {
+                if (a.cell.x != b.cell.x or a.cell.y != b.cell.y) @panic("ray memo: cell differs");
+                if (@as(u64, @bitCast(a.x)) != @as(u64, @bitCast(b.x)) or @as(u64, @bitCast(a.y)) != @as(u64, @bitCast(b.y)))
+                    @panic("ray memo: pixel differs");
+            }
+        }
+        return;
+    }
+    traceRayRounded(ray, sx, sy, ex, ey);
+    for (ray.items[0..ray.len], memo.hits[slot][0..ray.len]) |h, *out| {
+        out.* = .{ .cx = @intCast(h.cell.x), .cy = @intCast(h.cell.y), .x = @intFromFloat(h.x), .y = @intFromFloat(h.y) };
+    }
+    memo.lens[slot] = @intCast(ray.len);
+    memo.keys[slot] = key;
+}
+
+/// traceGridRayCells from already rounded endpoints.
+fn traceRayRounded(ray: *Ray, sx: f64, sy: f64, ex: f64, ey: f64) void {
+    ray.len = 0;
     const dx = @abs(ex - sx);
     const dy = @abs(ey - sy);
     const major = @max(dx, dy);

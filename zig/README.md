@@ -1791,6 +1791,20 @@ buffs 24, debuffs 25, effects 12).
 Where Zig spends battle time (sampled, before the layer bitmap): `getMovePath` 31%, `doFindTarget` 14%, the melee
 target layers 22%, the engine 20%. None of it is tuned beyond one bitmap for the layers.
 
+Server-mode research rollouts (v0.8 on both seats, the Zig deepening; sampled on 2026-12-03 at `2e481b96`) spend about
+91% of a research fight's CPU in the library. Within it: the stat refresh family 14 to 31%, `getMovePath` 17 to 31%,
+`server.knownPaths` 13 to 18%, and `traceRayInto` 17% with shooter armies (0 with melee armies).
+
+The ray memo (`combat.traceRayInto`): a ray is a pure function of its four rounded endpoints, so each thread keeps a
+direct-mapped cache of 1,024 traced rays (about 521 KB of zero-filled TLS; a hit packs into four i16s and decodes to the
+same f64s; -0, NaN and far endpoints bypass it). It is exact: a build with `ray_memo_verify = true` recomputes every hit
+and panics on any difference. That build recomputed 8.6 million hits in research fights (91% of traces) and 989 thousand
+in v0.8 identity battles, and passed `check.sh` (production mix and the shot-ability creatures at keep rate 1, with resume
+points). An independent rollout bench over 41 dumped banks gave the same PairRecord checksums. Over three alternated
+pairs of four shooter-army research fights it cut CPU by 12.4% (25.75 s and 22.55 s, the same 1.55 million rollout
+turns). It saved 2 to 3% on Lava meta drafts with few shooters and nothing with melee armies. 4,096 slots raised the hits
+to 96% without saving more.
+
 ## Not covered yet
 
 - the rest of batch 6b (Efreet, Black Dragon): every creature card and book spell
