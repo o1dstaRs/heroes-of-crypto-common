@@ -120,7 +120,7 @@ The **Life** faction synergy `PLUS_MORALE_AND_LUCK` grants a team-wide flat mora
 
 | Mechanic | Location |
 | --- | --- |
-| Constants | `src/constants.ts:35-42` |
+| Constants | `src/constants.ts` (morale & luck block) |
 | Distance morale (centroid) | `src/handlers/move_handler.ts` `applyDistanceMoraleModifier` |
 | Enemy centroid | `src/units/units_holder.ts` `getDistanceToEnemyCentroid` |
 | Footprint (large-unit) morale | `src/engine/action_engine.ts` (footprint-only move branch) |

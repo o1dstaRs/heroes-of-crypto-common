@@ -87,8 +87,8 @@ In short: high luck makes *your* abilities both stronger and more likely to fire
 
 - **Luck Aura** (buff): forces luck to the **maximum (+10)** for its duration — `adjustBaseStats` detects the sentinel and sets `luck = 10`, `luck_mod = 0` (`spells/spell_helper.ts`, `unit.ts`).
 - **Madness / Mechanism**: these abilities only affect **morale** (forced to 0). They do **not** change luck.
-- **Defend / Luck Shield**: defending costs **−2 morale** and runs `cleanupLuckPerTurn()`, which clears this turn's random luck spread (`luck_mod = 0`, `luckPerTurn = 0`). Effective luck falls back to **base luck** (plus any team luck synergy, which the next stat refresh re-applies); the random ±3 swing is gone for the rest of the lap. (`engine/action_engine.ts` `defendTurn` → `unit.ts` `cleanupLuckPerTurn`.)
-- **Determinism**: the per-turn spread uses a cryptographically-random integer (`utils/lib.ts` `getRandomInt`, not a seeded RNG). Luck rolls therefore cannot be reproduced from a replay unless the rolled values are recorded. (Morale's roll uses the runtime RNG and is comparatively reproducible.)
+- **Defend / Luck Shield**: defending costs **−2 morale** and runs `applyLuckShield()`, which replaces this turn's random luck spread with a fixed **+3** (`LUCK_CHANGE_FOR_SHIELD`), clamped so base luck plus the bonus never exceeds 10. The bonus lasts for the rest of the lap. While Misfortune pins the unit's luck, the shield does not raise it. (`engine/action_engine.ts` `defendTurn` → `unit.ts` `applyLuckShield`.)
+- **Determinism**: the per-turn spread uses `utils/lib.ts` `getRandomInt`, which is cryptographically random in every real game. Simulations and tests may install a seeded source (`setDeterministicRandomSource`) so a run reproduces from one seed. Live luck rolls cannot be reproduced from a replay unless the rolled values are recorded. (Morale's roll uses the runtime RNG and is comparatively reproducible.)
 
 ---
 
@@ -96,7 +96,7 @@ In short: high luck makes *your* abilities both stronger and more likely to fire
 
 | Mechanic | Location |
 | --- | --- |
-| Constants (`LUCK_MAX_VALUE_TOTAL=10`, `LUCK_MAX_CHANGE_FOR_TURN=3`) | `src/constants.ts:40-41` |
+| Constants (`LUCK_MAX_VALUE_TOTAL=10`, `LUCK_MAX_CHANGE_FOR_TURN=3`, `LUCK_CHANGE_FOR_SHIELD=3`) | `src/constants.ts` (morale & luck block) |
 | Per-turn spread | `src/units/unit.ts` `randomizeLuckPerTurn` |
 | Effective luck + clamp | `src/units/unit.ts` `getLuck` |
 | Luck applied in `adjustBaseStats` (spread + synergy + Luck Aura) | `src/units/unit.ts` `adjustBaseStats` (LUCK block) |

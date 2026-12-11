@@ -519,7 +519,7 @@ lists the three files and nothing else from `zig/`; a new file the binding impor
   `createV08A19Strategy()` per team passed as runMatch's strategy overrides) at the README's production-like setup; at
   about three random decisions per battle (index 1 on) it exports the state with `armyProfileAtStart`, takes the
   production incumbent, and runs `SearchDriver.rollout` of `createV08A19Strategy`'s driver
-  (`createV08A19SearchDriver(deps, {seed, offlineDeterministicWork: true}, undefined, {neuralCorrection: false})`, the
+  (`createV08A19SearchDriver(deps, {seed, offlineDeterministicWork: true})`, the
   rollout policy each team's composite) inside `withSearchEnvironment` / `withScopedAIEnvironment` of
   `buildV08A19SearchEnvironment()`, against `hoc_rollouts` with v0.8 on both seats: candidates incumbent, defend, wait
   and end turn, r = 0..3, chance plain and antithetic, horizons turns 12, turns 64, lap, reply and leaf. One

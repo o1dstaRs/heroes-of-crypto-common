@@ -1,7 +1,9 @@
 # Zig engine spike
 
-A native port of a slice of the common battle engine and the v0.1 AI, built to measure how much faster AI research
-could run on a native simulator. It is not wired into the package build, lint, tests or any shipped code.
+A native port of the common battle engine and its AI, first built to measure how much faster AI research could run
+on a native simulator. It now ships: the package includes the FFI bridge (`zig/ffi/bridge.ts`, `precheck.ts`) and parity
+files, `src/simulation/native_rollouts.ts` loads it, the server's bot seats run their rollouts through it, and
+`test/simulation/native_rollouts.test.ts` and `native_v08_mirrors.test.ts` cover it. CI does not build the library.
 
 A bridge (`BRIDGE.md`) hands a live TypeScript battle to the engine mid-fight: `parity/state_export.ts` exports it,
 `src/snapshot.zig` loads it (refusing what the port does not model), and a C ABI (`zig build lib`, `ffi/bridge.ts`)

@@ -2,7 +2,7 @@
 
 The user-locked default draft for v0.9 seats is **`doctrine-draft-v3-20261104`**. Its exact trained weights,
 registration, independently verified results and decision regressions are versioned in
-`src/simulation/v0_9/checkpoints/doctrine_draft_v3_20261104/`. Subsequent draft candidates must be
+`src/ai/setup/doctrine_draft/doctrine_draft_v3_20261104/` (moved there byte for byte from `src/simulation/v0_9/checkpoints/` on 2026-11-26). Subsequent draft candidates must be
 compared against it as well as the original policy. Its overall draft gain now has fresh independent
 confirmation: **+3.34 match-score percentage points (95% interval +2.20 to +4.49)**. The original
 scouting-specific gate remains failed. V4 did not improve over this checkpoint and is not promoted.
@@ -332,7 +332,7 @@ balanced, the scenario seeds and seats matched, all real doctrine budgets passed
 rejected actions. The seven-point games matched exactly. These are confirmation results for the fixed
 V3 model and development results for V4; they are not two independent evaluation banks.
 
-The separate [confirmation fixture](../src/simulation/v0_9/checkpoints/doctrine_draft_v3_20261104/overall_confirmation_20261105.json)
+The separate [confirmation fixture](../src/ai/setup/doctrine_draft/doctrine_draft_v3_20261104/overall_confirmation_20261105.json)
 preserves the result, independent verification, source/profile identity, raw-board manifest hash and
 all paired board scores in eighth-point units. Its regression test replays every reported interval.
 Use `lockedDoctrineDraftOverallConfirmation()` from `doctrine_draft_checkpoint.ts` to load a validated
@@ -388,7 +388,7 @@ zero preflight failures across 814,647 native decisions. Seven-point records mat
 Independent Python reconstructed every paired score, seed exclusion, mean and stratified 10,000-draw
 bootstrap interval from the raw battles.
 
-The [native fixture](../src/simulation/v0_9/checkpoints/doctrine_draft_v3_20261104/native_qualification_20261105.json)
+The [native fixture](../src/ai/setup/doctrine_draft/doctrine_draft_v3_20261104/native_qualification_20261105.json)
 stores both comparisons, all 1,512 paired board deltas per comparison, independent verification and
 the raw-board manifest hash. `lockedDoctrineDraftNativeQualification()` verifies its canonical hash
 `abb44c3e8b0dc9b15bec73586495c44d1ac6557a6cc368398369a0b32b97ba22`; its tests replay every interval.

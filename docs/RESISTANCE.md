@@ -6,7 +6,8 @@ distinct stats that protect against *different* things:
 1. **Magic resistance** — reduces magic **damage** and the chance that a **spell debuff** lands.
 2. **Status resistance** — reduces the chance that a **status ability** (Stun, Paralysis) lands, **and**
    reduces **physical area-of-effect damage** taken.
-3. **Mind resistance** — a **binary immunity** to **MIND**-type effects.
+3. **Mind resistance** — **immunity** to **MIND**-type effects from `Madness` / `Mechanism`, plus a percentage
+   (Amulet of Resolve) that lowers the chance a MIND ability lands.
 
 > All behaviour is in the shared engine (`src/`), so it is identical on the client and the authoritative
 > server. Percentages below are read as whole numbers (e.g. `25` = 25%).
@@ -43,12 +44,16 @@ So `magic_resist` is the **percent chance to shrug off** that debuff.
 | Source | Effect | Where |
 | --- | --- | --- |
 | Base creature stat | innate `magic_resist` | creature config |
-| **Helm of Focus** (Tier-1 artifact) | `+%` additive, capped at 100 | `units/unit.ts` (`adjustBaseStats`) |
+| **Magic Shield**, **Wardguard** abilities | an independent resistance roll each | `units/unit.ts` (`adjustBaseStats`) |
+| **Warding Mane Blessing** (Manticore), **Arcane Ward Blessing** (Squire) | army-wide independent roll | `units/unit.ts` (`adjustBaseStats`) |
+| **Aegis of the Arcane** (Tier-2 artifact) | army-wide independent roll | `units/unit.ts` (`adjustBaseStats`) |
 | **Made of Fire** ability | scales `magic_resist` up | `units/unit.ts` |
 | **Enchanted Skin** ability | sets `magic_resist_mod` | `units/unit.ts` |
 
-> **Note:** the **Amulet of Resolve** artifact is *not* magic resistance — it grants **status resistance**
-> (§2), even though it historically fed `magic_resist`.
+The rolls combine as `1 − Π(1 − p)`, not by addition: a unit with 15 and an 18% Aegis roll lands on 30.3.
+
+> **Note:** the **Amulet of Resolve** artifact is *not* magic resistance — it grants **status and mind
+> resistance** (§2, §3), even though it historically fed `magic_resist`.
 
 ---
 
@@ -61,32 +66,35 @@ lands. The apply chance is multiplied by `(1 − status_resist / 100)`.
 | --- | --- | --- |
 | **Stun** | ✅ apply chance `× (1 − sr/100)` | `abilities/stun_ability.ts` |
 | **Paralysis** | ✅ apply chance `× (1 − sr/100)` | `abilities/paralysis_ability.ts` |
+| **Freeze** | ✅ apply chance `× (1 − sr/100)` | `abilities/freeze_ability.ts` |
+| **Stun aura** | ✅ apply chance `× (1 − sr/100)` | `abilities/stun_aura_ability.ts` |
 | **Shatter Armor** | ❌ — it has **no** apply roll (it always lands; only its *power* scales), so status resistance does not reduce it | `abilities/shatter_armor_ability.ts` |
 
 ### Sources of status resistance
 
 | Source | Effect | Where |
 | --- | --- | --- |
-| **Amulet of Resolve** (Tier-1 artifact) | `+%` status resistance | applied as a `"System"` buff (`units_holder.ts` `applyArtifacts`), read by `getStatusResist()` |
+| **Amulet of Resolve** (Tier-1 artifact) | `+25%` status resistance (and the same mind resistance, §3) | applied as a `"System"` buff (`units_holder.ts` `applyArtifacts`), read by `getStatusResist()` |
 
-Status resistance does **not** reduce magic damage, spell debuffs, or MIND effects.
+Status resistance does **not** reduce magic damage or spell debuffs.
 
 ---
 
 ## 3. Mind resistance
 
-Mind resistance is **binary immunity** — a unit either fully resists **MIND**-type effects or it does not.
-It is **not** a percentage and is **not** granted by any artifact.
+Mind resistance has two parts. **Immunity** fully blocks **MIND**-type effects. The **Amulet of Resolve**'s
+percentage (`Unit.getMindResist()`, +25%) multiplies a MIND ability's apply chance by `(1 − mind_resist / 100)`.
 
 `Unit.hasMindAttackResistance()` (`units/unit.ts`) returns `true` only when the unit has the **`Madness`**
 or **`Mechanism`** ability. A MIND effect on such a unit is fully blocked (no roll).
 
-| MIND ability (fully blocked) | Where |
+| MIND ability (blocked by immunity; chance lowered by the Amulet) | Where |
 | --- | --- |
 | **Blindness** | `abilities/blindness_ability.ts` |
 | **Aggravating** (Aggr) | `abilities/aggr_ability.ts` |
 | **Boar Saliva** | `abilities/boar_saliva_ability.ts` |
 | **Petrifying Gaze** | `abilities/petrifying_gaze_ability.ts` |
+| **Terrifying Gaze** | `abilities/terrifying_gaze_ability.ts` |
 
 | MIND spell (fully blocked) | Applied via |
 | --- | --- |
@@ -118,11 +126,12 @@ grants the MIND immunity **without** this STATUS vulnerability.
 | Spit Ball debuffs | ✅ chance to resist | — | ✅ if the debuff is MIND-typed |
 | **Stun**, **Paralysis** | — | ✅ lowers chance | — |
 | **Shatter Armor** | — | ❌ (always lands) | — |
-| Blindness / Aggravating / Boar Saliva / Petrifying Gaze | — | — | ✅ full immunity |
+| Blindness / Aggravating / Boar Saliva / Petrifying / Terrifying Gaze | — | — | ✅ immunity; the Amulet lowers chance |
 | MIND spells (Sadness / Cowardice / Rangebane / Courage) | ✅ if applied on-hit (roll) | — | ✅ full immunity |
 
 **Takeaways**
-- **Amulet of Resolve** (status resist) helps vs Stun / Paralysis — **not** vs magic damage, spell
-  debuffs, or the MIND abilities.
-- **Helm of Focus** (magic resist) helps vs magic damage + spell debuffs — **not** vs Stun / Paralysis.
-- **MIND immunity** comes only from the `Madness` / `Mechanism` abilities, never from an artifact.
+- **Amulet of Resolve** (status and mind resist) helps vs Stun / Paralysis / Freeze and the MIND abilities —
+  **not** vs magic damage or spell debuffs.
+- **Aegis of the Arcane** and the magic-resist abilities and blessings help vs magic damage + spell debuffs —
+  **not** vs Stun / Paralysis.
+- **MIND immunity** comes only from the `Madness` / `Mechanism` abilities; an artifact only lowers the chance.

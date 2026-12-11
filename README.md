@@ -105,16 +105,17 @@ bun run build            # tests + tsc (tsconfig.build.json) -> dist, copy json/
 
 ## Premium evidence collection
 
-The seven-cohort CLI defaults to `premium-ranked-v3`: full evidence capture **and an
-automatically built, audited `premium.sqlite`**. Select `v09-draft-a19-work` for the
-locked V3 draft plus A19 combat, or `a19-work` for the original A19 draft. The runner
+The seven-cohort CLI defaults to `premium-ranked-v4`: full evidence capture **and an
+automatically built, audited `premium.sqlite`**. It plays the `a19-bot-seat` fight profile by default; select
+`a19-work` for the original A19 draft. The `ranked-current-*` profiles collect the current ranked default in their
+own outputs. (`v09-draft-a19-work` was removed with the v0.9 AI on 2026-11-26.) The runner
 does not change the selected fight profile. Incompatible profiles, disabled capture
 and conflicting exploration flags fail before fights start.
 
 ```sh
 # Small structural check, with outputs on local storage outside Git.
 bun src/simulation/measure_ai_meta_cohorts.ts \
-  6 85000717 sim-out/premium-smoke 1 ranked-draft,uniform-mixed 1 v09-draft-a19-work
+  6 85000717 sim-out/premium-smoke 1 ranked-draft,uniform-mixed 1 a19-bot-seat
 # Produces raw archives, ai-meta.summary.json, premium.sqlite,
 # premium-readiness.json and the checksummed ai-meta.outputs.json receipt.
 ```
@@ -169,7 +170,7 @@ This profile:
 
 - Uses the ranked live draft selector with the recorded `ranked-unit-strength-a19-side-v4-w16-r4`
   spec, legally revealed map, and seeded synergy variants. `a19-work` explores 20% of
-  visible choices; `v09-draft-a19-work` instead preserves the locked V3 draft decisions.
+  visible choices.
   It intentionally samples all three doctrines uniformly and skips optional bans.
 - Preserves selected starting-bundle and Tier-2 artifacts. Synthetic cohorts have
   no draft history and keep their separately sampled setup artifacts.
