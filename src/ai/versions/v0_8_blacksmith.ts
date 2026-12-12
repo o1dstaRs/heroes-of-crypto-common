@@ -316,69 +316,129 @@ interface IAssignment {
     readonly signature: string;
 }
 
+/** A legal base of one recipient: the base, its footprint, and the footprint's cells as indices into `legal`. */
+interface ILegalBase {
+    readonly base: XY;
+    readonly footprint: readonly XY[];
+    readonly slots: readonly number[];
+}
+
+/**
+ * One recipient's legal bases, computed once per placement: every base whose whole footprint lies on legal cells,
+ * and for each legal cell the bases whose footprint covers it. A Craft anchor's bases for this recipient are the
+ * ones covering one of its four cells.
+ */
+interface IRecipientBases {
+    readonly bases: readonly ILegalBase[];
+    readonly covering: readonly (readonly number[])[];
+}
+
+/** The legal cells as dense slots, so occupied and fixed cells are flag arrays instead of sets of cell keys. */
+interface ILegalSlots {
+    readonly count: number;
+    readonly slotOf: ReadonlyMap<number, number>;
+}
+
+const recipientBases = (unit: Unit, legalBases: readonly XY[], slots: ILegalSlots): IRecipientBases => {
+    const bases: ILegalBase[] = [];
+    const covering: number[][] = Array.from({ length: slots.count }, () => []);
+    for (const base of legalBases) {
+        const footprint = footprintForBase(unit, base);
+        const cellSlots = footprint.map((cell) => slots.slotOf.get(key(cell)));
+        if (cellSlots.some((slot) => slot === undefined)) continue;
+        for (const slot of cellSlots) covering[slot!].push(bases.length);
+        bases.push({ base, footprint, slots: cellSlots as number[] });
+    }
+    return { bases, covering };
+};
+
+/**
+ * A protector-beneficiary edge whose distance a Craft assignment can change: at least one end is a selected
+ * recipient (`protectorIndex`/`beneficiaryIndex` into the selection, -1 for an unselected end, which keeps its
+ * inherited footprint). An edge with neither end selected keeps the inherited distance it was built from.
+ */
+interface IMovedEdge {
+    readonly protectorIndex: number;
+    readonly beneficiaryIndex: number;
+    readonly protectorFootprint?: readonly XY[];
+    readonly beneficiaryFootprint?: readonly XY[];
+    readonly range: number;
+}
+
+/**
+ * The least-displacement assignment of the selected recipients to bases touching the Craft square at `anchor`,
+ * ties broken by the lowest cell signature. The order (displacement, signature) is total over assignments, so
+ * the result does not depend on the order bases are tried; a partial assignment already above `bound` (the
+ * displacement an assignment must not exceed to matter) or above the best found is not completed.
+ */
 const bestAssignment = (
     selected: readonly Unit[],
+    selectedBases: readonly IRecipientBases[],
+    originals: readonly XY[],
     anchor: XY,
-    legal: ReadonlySet<number>,
-    fixedCells: ReadonlySet<number>,
-    inherited: ReadonlyMap<string, XY>,
-    protectedEdges: readonly IProtectedPlacementEdge[],
+    slots: ILegalSlots,
+    fixed: Uint8Array,
+    movedEdges: readonly IMovedEdge[],
+    bound: number,
 ): IAssignment | undefined => {
-    const targetKeys = new Set(craftCells(anchor).filter(onBoard).map(key));
-    const legalBases = [...legal]
-        .map((cellKey) => ({ x: cellKey >> 4, y: cellKey & 0xf }))
-        .sort((left, right) => left.y - right.y || left.x - right.x);
-    const availableBases = selected.map((unit) =>
-        legalBases.filter((base) => {
-            const footprint = footprintForBase(unit, base);
-            return (
-                footprint.every((cell) => legal.has(key(cell)) && !fixedCells.has(key(cell))) &&
-                footprint.some((cell) => targetKeys.has(key(cell)))
-            );
-        }),
-    );
-    if (availableBases.some((bases) => !bases.length)) return undefined;
+    const targetSlots = craftCells(anchor)
+        .filter(onBoard)
+        .map((cell) => slots.slotOf.get(key(cell)))
+        .filter((slot): slot is number => slot !== undefined);
+    const available: ILegalBase[][] = [];
+    for (const { bases, covering } of selectedBases) {
+        const seen = new Set<number>();
+        const list: ILegalBase[] = [];
+        for (const target of targetSlots) {
+            for (const baseIndex of covering[target]) {
+                if (seen.has(baseIndex)) continue;
+                seen.add(baseIndex);
+                const candidate = bases[baseIndex];
+                if (!candidate.slots.some((slot) => fixed[slot])) list.push(candidate);
+            }
+        }
+        if (!list.length) return undefined;
+        available.push(list);
+    }
 
     let best: IAssignment | undefined;
-    const used = new Set<number>();
-    const assigned: XY[] = [];
+    let limit = bound;
+    const used = new Uint8Array(slots.count);
+    const assigned: ILegalBase[] = [];
+    const preservesProtection = (): boolean =>
+        movedEdges.every(
+            ({ protectorIndex, beneficiaryIndex, protectorFootprint, beneficiaryFootprint, range }) =>
+                footprintDistance(
+                    protectorIndex >= 0 ? assigned[protectorIndex].footprint : protectorFootprint!,
+                    beneficiaryIndex >= 0 ? assigned[beneficiaryIndex].footprint : beneficiaryFootprint!,
+                ) <= range,
+        );
     const visit = (index: number, displacement: number): void => {
+        if (displacement > limit) return;
         if (index === selected.length) {
-            const byUnit = new Map(selected.map((unit, unitIndex) => [unit.getId(), assigned[unitIndex]]));
-            const preservesProtection = protectedEdges.every(({ protector, beneficiary, range }) => {
-                const protectorBase = byUnit.get(protector.getId()) ?? inherited.get(protector.getId());
-                const beneficiaryBase = byUnit.get(beneficiary.getId()) ?? inherited.get(beneficiary.getId());
-                return (
-                    !!protectorBase &&
-                    !!beneficiaryBase &&
-                    footprintDistance(
-                        footprintForBase(protector, protectorBase),
-                        footprintForBase(beneficiary, beneficiaryBase),
-                    ) <= range
-                );
-            });
-            if (!preservesProtection) return;
-            const signature = assigned.map((cell) => `${cell.x},${cell.y}`).join("|");
+            if (!preservesProtection()) return;
+            const signature = assigned.map(({ base }) => `${base.x},${base.y}`).join("|");
             if (
                 !best ||
                 displacement < best.displacement ||
                 (displacement === best.displacement && signature < best.signature)
             ) {
-                best = { cells: assigned.map((cell) => ({ ...cell })), displacement, signature };
+                best = { cells: assigned.map(({ base }) => ({ ...base })), displacement, signature };
+                limit = Math.min(limit, displacement);
             }
             return;
         }
-        const unit = selected[index];
-        const original = inherited.get(unit.getId());
-        if (!original) return;
-        for (const base of availableBases[index]) {
-            const footprintKeys = footprintForBase(unit, base).map(key);
-            if (footprintKeys.some((cellKey) => used.has(cellKey))) continue;
-            footprintKeys.forEach((cellKey) => used.add(cellKey));
-            assigned.push(base);
-            visit(index + 1, displacement + Math.abs(original.x - base.x) + Math.abs(original.y - base.y));
+        const original = originals[index];
+        for (const candidate of available[index]) {
+            if (candidate.slots.some((slot) => used[slot])) continue;
+            for (const slot of candidate.slots) used[slot] = 1;
+            assigned.push(candidate);
+            visit(
+                index + 1,
+                displacement + Math.abs(original.x - candidate.base.x) + Math.abs(original.y - candidate.base.y),
+            );
             assigned.pop();
-            footprintKeys.forEach((cellKey) => used.delete(cellKey));
+            for (const slot of candidate.slots) used[slot] = 0;
         }
     };
     visit(0, 0);
@@ -414,6 +474,9 @@ const betterPlacementCandidate = (
  * allies whose SMALL/LARGE footprints intersect one legal 2x2 are moved, while every unselected footprint and
  * every existing protector-beneficiary adjacency remains fixed. Against public ranged/magic AOE—or when the
  * public opponent roster is unavailable—the exact inherited map object is returned unchanged.
+ *
+ * The chosen layout is the best candidate under `betterPlacementCandidate`, a total order, so the search may skip
+ * what cannot win: a selection worth less than the best found, and an assignment displaced further than it.
  */
 export function v08BlacksmithCraftPlacement(
     units: Unit[],
@@ -447,25 +510,59 @@ export function v08BlacksmithCraftPlacement(
     if (recipients.length < 2 || !anchors.length) return inherited;
 
     const protectedEdges = protectedPlacementEdges(units, inherited);
+    const slotOf = new Map<number, number>();
+    for (const cellKey of legal) slotOf.set(cellKey, slotOf.size);
+    const slots: ILegalSlots = { count: slotOf.size, slotOf };
+    const legalBases = [...legal].map((cellKey) => ({ x: cellKey >> 4, y: cellKey & 0xf }));
+    const basesOf = new Map(recipients.map((unit) => [unit.getId(), recipientBases(unit, legalBases, slots)]));
+    const inheritedFootprint = new Map(
+        units.map((unit) => [unit.getId(), footprintForBase(unit, inherited.get(unit.getId())!)]),
+    );
     for (let recipientCount = Math.min(4, recipients.length); recipientCount >= 2; recipientCount -= 1) {
         let best: IPlacementCandidate | undefined;
         for (const selected of combinations(recipients, recipientCount)) {
-            const selectedIds = new Set(selected.map((unit) => unit.getId()));
-            const fixedCells = new Set<number>();
-            for (const unit of units) {
-                if (selectedIds.has(unit.getId())) continue;
-                const base = inherited.get(unit.getId());
-                if (!base) continue;
-                for (const cell of footprintForBase(unit, base)) fixedCells.add(key(cell));
-            }
             const recipientValue = selected.reduce(
                 (total, unit) => Math.min(Number.MAX_SAFE_INTEGER, total + v08BlacksmithCraftRecipientValue(unit)),
                 0,
             );
+            if (best && recipientValue < best.recipientValue) continue;
+            const selectedIndex = new Map(selected.map((unit, index) => [unit.getId(), index]));
+            const fixed = new Uint8Array(slots.count);
+            for (const unit of units) {
+                if (selectedIndex.has(unit.getId())) continue;
+                for (const cell of inheritedFootprint.get(unit.getId())!) {
+                    const slot = slotOf.get(key(cell));
+                    if (slot !== undefined) fixed[slot] = 1;
+                }
+            }
+            const movedEdges: IMovedEdge[] = [];
+            for (const { protector, beneficiary, range } of protectedEdges) {
+                const protectorIndex = selectedIndex.get(protector.getId()) ?? -1;
+                const beneficiaryIndex = selectedIndex.get(beneficiary.getId()) ?? -1;
+                if (protectorIndex < 0 && beneficiaryIndex < 0) continue;
+                movedEdges.push({
+                    protectorIndex,
+                    beneficiaryIndex,
+                    protectorFootprint: inheritedFootprint.get(protector.getId()),
+                    beneficiaryFootprint: inheritedFootprint.get(beneficiary.getId()),
+                    range,
+                });
+            }
+            const selectedBases = selected.map((unit) => basesOf.get(unit.getId())!);
+            const originals = selected.map((unit) => inherited.get(unit.getId())!);
             for (const anchor of anchors) {
-                const cells = craftCells(anchor);
-                if (cells.some((cell) => fixedCells.has(key(cell)))) continue;
-                const assignment = bestAssignment(selected, anchor, legal, fixedCells, inherited, protectedEdges);
+                if (craftCells(anchor).some((cell) => fixed[slotOf.get(key(cell))!])) continue;
+                const bound = best && best.recipientValue === recipientValue ? best.displacement : Infinity;
+                const assignment = bestAssignment(
+                    selected,
+                    selectedBases,
+                    originals,
+                    anchor,
+                    slots,
+                    fixed,
+                    movedEdges,
+                    bound,
+                );
                 if (!assignment) continue;
                 const candidate: IPlacementCandidate = {
                     selected,

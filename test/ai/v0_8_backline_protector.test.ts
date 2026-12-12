@@ -23,10 +23,14 @@ import {
     isV08BacklineProtectorPureMoveMeaningful,
     isV08BacklineProtectorRuntimeDecisionAllowed,
     isV08BacklineWardPureMoveMeaningful,
+    optimizeV08AngelPlacement,
     preservesV08BacklineProtectorIntent,
     preservesV08BacklineWardIntent,
     prioritizeV08BacklineProtector,
+    V08_ANGEL_SCREEN_RANGE,
+    v08BacklineProtectorKind,
     v08BacklineProtectorPlacement,
+    v08BacklineWardValue,
 } from "../../src/ai/versions/v0_8_backline_protector";
 import { repairV08BacklineWardDecision } from "../../src/ai/versions/v0_8";
 import { V08_URGENT_FINISH_START_LAP } from "../../src/ai/versions/v0_8_dominant_finish";
@@ -34,11 +38,13 @@ import { getSpellConfig } from "../../src/configuration/config_provider";
 import type { GameAction } from "../../src/engine/actions";
 import { FightStateManager } from "../../src/fights/fight_state_manager";
 import { PBTypes } from "../../src/generated/protobuf/v1/types";
+import { GRID_SIZE } from "../../src/grid/grid_constants";
 import { getPositionForCell } from "../../src/grid/grid_math";
 import { PathHelper } from "../../src/grid/path_helper";
 import { PlacementPositionType } from "../../src/grid/placement_properties";
 import { RectanglePlacement } from "../../src/grid/rectangle_placement";
 import { SceneLogMock } from "../../src/scene/scene_log_mock";
+import { footprintCellsForAnchor } from "../../src/simulation/footprint";
 import { Spell } from "../../src/spells/spell";
 import { MightSynergy, SynergyLevel } from "../../src/synergies/synergy_properties";
 import type { Unit } from "../../src/units/unit";
@@ -51,6 +57,7 @@ const MELEE_MAGIC = PBTypes.AttackVals.MELEE_MAGIC;
 const RANGE = PBTypes.AttackVals.RANGE;
 const WALK = PBTypes.MovementVals.WALK;
 const FLY = PBTypes.MovementVals.FLY;
+const LARGE = PBTypes.UnitSizeVals.LARGE;
 
 const decisionContext = (combat: ReturnType<typeof createCombatTestContext>): IDecisionContext => ({
     grid: combat.grid,
@@ -1352,5 +1359,269 @@ describe("v0.8 back-line protector placement", () => {
                 Math.max(Math.abs(extraCell!.x - wardCell!.x), Math.abs(extraCell!.y - wardCell!.y)),
             ),
         ).toBeGreaterThan(1);
+    });
+});
+
+/** Angel re-seating as it stood before 2026-12-12 (every Angel, primary and secondary base), the oracle for the pruned search. */
+const exhaustiveAngelPlacement = (
+    units: readonly Unit[],
+    context: IPlacementContext,
+    wards: readonly Unit[],
+    placements: Map<string, { x: number; y: number }>,
+): Map<string, { x: number; y: number }> => {
+    type XY = { x: number; y: number };
+    const key = (cell: XY): number => (cell.x << 4) | cell.y;
+    const distance = (left: readonly XY[], right: readonly XY[]): number => {
+        let closest = Infinity;
+        for (const a of left) {
+            for (const b of right) closest = Math.min(closest, Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)));
+        }
+        return closest;
+    };
+    const wardValue = (covered: readonly Unit[]): number =>
+        covered.reduce((total, ward) => Math.min(Number.MAX_SAFE_INTEGER, total + v08BacklineWardValue(ward)), 0);
+    const legal = context.placement.possibleCellHashes();
+    if (!legal.size) return placements;
+    const legalCells = [...legal].map((hash) => ({ x: hash >> 4, y: hash & 0xf }));
+    const sideOriented = context.sideOrientedPlacement === true;
+    const along = (cell: XY): number => (sideOriented ? cell.x : cell.y);
+    const lateral = (cell: XY): number => (sideOriented ? cell.y : cell.x);
+    const lats = legalCells.map(lateral);
+    const centreLat = (Math.min(...lats) + Math.max(...lats)) / 2;
+    const frontness = (cell: XY): number => (context.team === LEFT ? along(cell) : GRID_SIZE - 1 - along(cell));
+    const edgeness = (cell: XY): number => Math.abs(lateral(cell) - centreLat);
+    type Candidate = {
+        base: XY;
+        primaryBase: XY;
+        secondaryBase: XY;
+        coveredValue: number;
+        coveredCount: number;
+        frontness: number;
+        edgeness: number;
+        wardFrontness: number;
+        wardEdgeness: number;
+    };
+    const better = (c: Candidate, i: Candidate | undefined): boolean => {
+        if (!i) return true;
+        if (c.coveredValue !== i.coveredValue) return c.coveredValue > i.coveredValue;
+        if (c.coveredCount !== i.coveredCount) return c.coveredCount > i.coveredCount;
+        if (c.frontness !== i.frontness) return c.frontness < i.frontness;
+        if (c.edgeness !== i.edgeness) return c.edgeness > i.edgeness;
+        if (c.wardFrontness !== i.wardFrontness) return c.wardFrontness < i.wardFrontness;
+        if (c.wardEdgeness !== i.wardEdgeness) return c.wardEdgeness > i.wardEdgeness;
+        return c.base.y < i.base.y || (c.base.y === i.base.y && c.base.x < i.base.x);
+    };
+    for (const angel of units.filter((unit) => v08BacklineProtectorKind(unit) === "angel")) {
+        if (!placements.has(angel.getId())) continue;
+        const edges: { protector: Unit; beneficiary: Unit; range: number }[] = [];
+        for (const protector of units.filter((unit) => {
+            const kind = v08BacklineProtectorKind(unit);
+            return kind === "abomination" || kind === "angel";
+        })) {
+            const protectorBase = placements.get(protector.getId());
+            if (!protectorBase) continue;
+            const range =
+                v08BacklineProtectorKind(protector) === "angel"
+                    ? V08_ANGEL_SCREEN_RANGE
+                    : Math.max(0, Math.floor(protector.getAuraEffect("Flesh Shield")?.getRange() ?? 1));
+            for (const beneficiary of wards) {
+                if (beneficiary.getId() === protector.getId()) continue;
+                const beneficiaryBase = placements.get(beneficiary.getId());
+                if (
+                    beneficiaryBase &&
+                    distance(
+                        footprintCellsForAnchor(protector, protectorBase),
+                        footprintCellsForAnchor(beneficiary, beneficiaryBase),
+                    ) <= range
+                ) {
+                    edges.push({ protector, beneficiary, range });
+                }
+            }
+        }
+        const angelWards = wards
+            .filter((ward) => ward.getId() !== angel.getId())
+            .flatMap((ward) => {
+                const base = placements.get(ward.getId());
+                return base ? [{ ward, cells: footprintCellsForAnchor(ward, base) }] : [];
+            });
+        if (angelWards.length < 2) continue;
+        const [primary, secondary] = angelWards;
+        const moving = new Set([angel.getId(), primary.ward.getId(), secondary.ward.getId()]);
+        const occupied = new Set<number>();
+        for (const unit of units) {
+            const base = placements.get(unit.getId());
+            if (moving.has(unit.getId()) || !base) continue;
+            for (const cell of footprintCellsForAnchor(unit, base)) occupied.add(key(cell));
+        }
+        const free = (cells: readonly XY[], taken: ReadonlySet<number>): boolean =>
+            cells.every((cell) => legal.has(key(cell)) && !taken.has(key(cell)));
+        let best: Candidate | undefined;
+        for (const base of legalCells) {
+            const cells = footprintCellsForAnchor(angel, base);
+            if (!free(cells, occupied)) continue;
+            const angelKeys = new Set([...occupied, ...cells.map(key)]);
+            for (const primaryBase of legalCells) {
+                const primaryCells = footprintCellsForAnchor(primary.ward, primaryBase);
+                if (!free(primaryCells, angelKeys) || distance(cells, primaryCells) > V08_ANGEL_SCREEN_RANGE) continue;
+                const primaryKeys = new Set([...angelKeys, ...primaryCells.map(key)]);
+                for (const secondaryBase of legalCells) {
+                    const secondaryCells = footprintCellsForAnchor(secondary.ward, secondaryBase);
+                    if (
+                        !free(secondaryCells, primaryKeys) ||
+                        distance(cells, secondaryCells) > V08_ANGEL_SCREEN_RANGE
+                    ) {
+                        continue;
+                    }
+                    const moved = new Map([
+                        [angel.getId(), base],
+                        [primary.ward.getId(), primaryBase],
+                        [secondary.ward.getId(), secondaryBase],
+                    ]);
+                    const kept = edges.every(({ protector, beneficiary, range }) => {
+                        const p = moved.get(protector.getId()) ?? placements.get(protector.getId())!;
+                        const b = moved.get(beneficiary.getId()) ?? placements.get(beneficiary.getId())!;
+                        return (
+                            distance(footprintCellsForAnchor(protector, p), footprintCellsForAnchor(beneficiary, b)) <=
+                            range
+                        );
+                    });
+                    if (!kept) continue;
+                    const covered = [
+                        primary.ward,
+                        secondary.ward,
+                        ...angelWards
+                            .slice(2)
+                            .filter(({ cells: wardCells }) => distance(cells, wardCells) <= V08_ANGEL_SCREEN_RANGE)
+                            .map(({ ward }) => ward),
+                    ];
+                    const candidate = {
+                        base,
+                        primaryBase,
+                        secondaryBase,
+                        coveredValue: wardValue(covered),
+                        coveredCount: covered.length,
+                        frontness: frontness(base),
+                        edgeness: edgeness(base),
+                        wardFrontness: frontness(primaryBase) + frontness(secondaryBase),
+                        wardEdgeness: edgeness(primaryBase) + edgeness(secondaryBase),
+                    };
+                    if (better(candidate, best)) best = candidate;
+                }
+            }
+        }
+        if (best) {
+            placements.set(angel.getId(), { ...best.base });
+            placements.set(primary.ward.getId(), { ...best.primaryBase });
+            placements.set(secondary.ward.getId(), { ...best.secondaryBase });
+        }
+    }
+    return placements;
+};
+
+const seededRandom = (seed: number): (() => number) => {
+    let state = seed >>> 0;
+    return () => {
+        state = (state + 0x6d2b79f5) >>> 0;
+        let t = state;
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+};
+
+describe("v0.8 Angel screen placement search", () => {
+    it("chooses the exhaustive search's layout on random boards", () => {
+        let moved = 0;
+        let splitAngels = 0;
+        let withAbomination = 0;
+        for (let seed = 1; seed <= 120; seed += 1) {
+            const random = seededRandom(seed);
+            const combat = createCombatTestContext();
+            const team = seed % 4 === 0 ? RIGHT : LEFT;
+            const placement = new RectanglePlacement(
+                testGridSettings,
+                team === LEFT ? PlacementPositionType.LEFT_BOTTOM : PlacementPositionType.RIGHT_TOP,
+                3 + (seed % 3),
+            );
+            const angel = () =>
+                createTestUnit({ team, name: "Angel", attackType: MELEE_MAGIC, movementType: FLY, size: LARGE });
+            const units: Unit[] = [angel()];
+            if (random() < 0.3) units.push(angel());
+            if (random() < 0.4) {
+                units.push(
+                    createTestUnit({
+                        team,
+                        name: "Abomination",
+                        size: LARGE,
+                        auraEffects: ["Flesh Shield"],
+                        auraRanges: [1 + Math.floor(random() * 2)],
+                        auraIsBuff: [true],
+                    }),
+                );
+            }
+            const others = 2 + Math.floor(random() * 5);
+            for (let index = 0; index < others; index += 1) {
+                const ranged = random() < 0.65;
+                units.push(
+                    createTestUnit({
+                        team,
+                        name: ranged ? `Shooter ${index}` : `Melee ${index}`,
+                        attackType: ranged ? RANGE : MELEE,
+                        rangeShots: ranged ? 1 + Math.floor(random() * 8) : 0,
+                        size: random() < 0.15 ? LARGE : PBTypes.UnitSizeVals.SMALL,
+                        damageMax: 1 + Math.floor(random() * 4) * 5,
+                        amountAlive: 1 + Math.floor(random() * 3) * 10,
+                    }),
+                );
+            }
+            const legal = placement.possibleCellHashes();
+            const cells = [...legal].map((cellKey) => ({ x: cellKey >> 4, y: cellKey & 0xf }));
+            const occupied = new Set<number>();
+            const placements = new Map<string, { x: number; y: number }>();
+            const placed: Unit[] = [];
+            for (const unit of units) {
+                for (let attempt = 0; attempt < 40; attempt += 1) {
+                    const base = cells[Math.floor(random() * cells.length)];
+                    const footprint = footprintCellsForAnchor(unit, base).map((cell) => (cell.x << 4) | cell.y);
+                    if (!footprint.every((cellKey) => legal.has(cellKey) && !occupied.has(cellKey))) continue;
+                    footprint.forEach((cellKey) => occupied.add(cellKey));
+                    placements.set(unit.getId(), base);
+                    placed.push(unit);
+                    combat.unitsHolder.addUnit(unit);
+                    break;
+                }
+            }
+            const wards = placed
+                .filter((unit) => !unit.isSummoned() && isV08BacklineProtectionBeneficiary(unit))
+                .sort(
+                    (left, right) =>
+                        v08BacklineWardValue(right) - v08BacklineWardValue(left) ||
+                        left.getId().localeCompare(right.getId()),
+                );
+            const context: IPlacementContext = {
+                team,
+                grid: combat.grid,
+                unitsHolder: combat.unitsHolder,
+                pathHelper: new PathHelper(testGridSettings),
+                placement,
+                publicOpponentCreatureIds: [PBTypes.CreatureVals.CENTAUR],
+                setupPlacementPolicy: "public-roster",
+                sideOrientedPlacement: seed % 3 === 0,
+            };
+            const copy = () => new Map([...placements].map(([unitId, cell]) => [unitId, { ...cell }]));
+            const expected = exhaustiveAngelPlacement(placed, context, wards, copy());
+            const actual = optimizeV08AngelPlacement(placed, context, wards, copy());
+            expect([...actual].sort()).toEqual([...expected].sort());
+            if (
+                [...expected].some(([unitId, cell]) => JSON.stringify(cell) !== JSON.stringify(placements.get(unitId)))
+            ) {
+                moved += 1;
+            }
+            if (placed.filter((unit) => v08BacklineProtectorKind(unit) === "angel").length > 1) splitAngels += 1;
+            if (placed.some((unit) => v08BacklineProtectorKind(unit) === "abomination")) withAbomination += 1;
+        }
+        expect(moved).toBeGreaterThan(60);
+        expect(splitAngels).toBeGreaterThan(20);
+        expect(withAbomination).toBeGreaterThan(30);
     });
 });

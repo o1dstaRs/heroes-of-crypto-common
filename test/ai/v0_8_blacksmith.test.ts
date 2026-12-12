@@ -21,6 +21,11 @@ import {
     v08BlacksmithCraftRecipientsAt,
     v08PublicRosterPunishesCraftCluster,
 } from "../../src/ai/versions/v0_8_blacksmith";
+import {
+    isV08BacklineProtectionBeneficiary,
+    v08BacklineProtectorKind,
+    V08_ANGEL_SCREEN_RANGE,
+} from "../../src/ai/versions/v0_8_backline_protector";
 import { V08_URGENT_FINISH_START_LAP } from "../../src/ai/versions/v0_8_dominant_finish";
 import type { GameAction } from "../../src/engine/actions";
 import { FightStateManager } from "../../src/fights/fight_state_manager";
@@ -28,6 +33,7 @@ import { PBTypes } from "../../src/generated/protobuf/v1/types";
 import { PathHelper } from "../../src/grid/path_helper";
 import { PlacementPositionType } from "../../src/grid/placement_properties";
 import { RectanglePlacement } from "../../src/grid/rectangle_placement";
+import { footprintCellsForAnchor } from "../../src/simulation/footprint";
 import type { Unit } from "../../src/units/unit";
 import type { XY } from "../../src/utils/math";
 import { createCombatTestContext, createTestUnit, placeUnit, testGridSettings } from "../helpers/combat";
@@ -557,5 +563,277 @@ describe("v0.8 Blacksmith Craft placement", () => {
                 ),
             ).toBeLessThanOrEqual(2);
         }
+    });
+});
+
+/**
+ * The exhaustive Craft placement search as it stood before 2026-12-12 (every selection, every anchor, every
+ * assignment, each footprint re-expanded per base), kept as the oracle for the pruned search.
+ */
+const exhaustiveCraftPlacement = (
+    units: Unit[],
+    context: IPlacementContext,
+    inherited: Map<string, XY>,
+): Map<string, XY> => {
+    const key = (cell: XY): number => (cell.x << 4) | cell.y;
+    const onBoard = (cell: XY): boolean => cell.x >= 0 && cell.y >= 0 && cell.x < 16 && cell.y < 16;
+    const craftCells = (anchor: XY): XY[] => [
+        { x: anchor.x, y: anchor.y },
+        { x: anchor.x + 1, y: anchor.y },
+        { x: anchor.x, y: anchor.y + 1 },
+        { x: anchor.x + 1, y: anchor.y + 1 },
+    ];
+    const footprintDistance = (left: readonly XY[], right: readonly XY[]): number => {
+        let closest = Infinity;
+        for (const l of left)
+            for (const r of right) closest = Math.min(closest, Math.max(Math.abs(l.x - r.x), Math.abs(l.y - r.y)));
+        return closest;
+    };
+    const range = (protector: Unit): number => {
+        const kind = v08BacklineProtectorKind(protector);
+        if (kind === "angel") return V08_ANGEL_SCREEN_RANGE;
+        const auraName = kind === "abomination" ? "Flesh Shield" : kind === "arachna_queen" ? "Web" : undefined;
+        return Math.max(0, Math.floor((auraName ? protector.getAuraEffect(auraName)?.getRange() : undefined) ?? 1));
+    };
+    const edges: { protector: Unit; beneficiary: Unit; range: number }[] = [];
+    for (const protector of units.filter((unit) => v08BacklineProtectorKind(unit) !== undefined)) {
+        const protectorBase = inherited.get(protector.getId());
+        if (!protectorBase) continue;
+        for (const beneficiary of units.filter(isV08BacklineProtectionBeneficiary)) {
+            if (beneficiary.getId() === protector.getId()) continue;
+            const beneficiaryBase = inherited.get(beneficiary.getId());
+            if (
+                beneficiaryBase &&
+                footprintDistance(
+                    footprintCellsForAnchor(protector, protectorBase),
+                    footprintCellsForAnchor(beneficiary, beneficiaryBase),
+                ) <= range(protector)
+            ) {
+                edges.push({ protector, beneficiary, range: range(protector) });
+            }
+        }
+    }
+    const combinations = <T>(values: readonly T[], count: number): T[][] => {
+        const out: T[][] = [];
+        const visit = (start: number, selected: T[]): void => {
+            if (selected.length === count) return void out.push([...selected]);
+            for (let index = start; index <= values.length - (count - selected.length); index += 1) {
+                selected.push(values[index]);
+                visit(index + 1, selected);
+                selected.pop();
+            }
+        };
+        visit(0, []);
+        return out;
+    };
+    const legal = context.placement.possibleCellHashes();
+    const bestAssignment = (selected: readonly Unit[], anchor: XY, fixedCells: ReadonlySet<number>) => {
+        const targetKeys = new Set(craftCells(anchor).filter(onBoard).map(key));
+        const legalBases = [...legal]
+            .map((cellKey) => ({ x: cellKey >> 4, y: cellKey & 0xf }))
+            .sort((left, right) => left.y - right.y || left.x - right.x);
+        const availableBases = selected.map((unit) =>
+            legalBases.filter((base) => {
+                const footprint = footprintCellsForAnchor(unit, base);
+                return (
+                    footprint.every((cell) => legal.has(key(cell)) && !fixedCells.has(key(cell))) &&
+                    footprint.some((cell) => targetKeys.has(key(cell)))
+                );
+            }),
+        );
+        if (availableBases.some((bases) => !bases.length)) return undefined;
+        let best: { cells: XY[]; displacement: number; signature: string } | undefined;
+        const used = new Set<number>();
+        const assigned: XY[] = [];
+        const visit = (index: number, displacement: number): void => {
+            if (index === selected.length) {
+                const byUnit = new Map(selected.map((unit, unitIndex) => [unit.getId(), assigned[unitIndex]]));
+                const preserved = edges.every(({ protector, beneficiary, range: edgeRange }) => {
+                    const p = byUnit.get(protector.getId()) ?? inherited.get(protector.getId())!;
+                    const b = byUnit.get(beneficiary.getId()) ?? inherited.get(beneficiary.getId())!;
+                    return (
+                        footprintDistance(
+                            footprintCellsForAnchor(protector, p),
+                            footprintCellsForAnchor(beneficiary, b),
+                        ) <= edgeRange
+                    );
+                });
+                if (!preserved) return;
+                const signature = assigned.map((cell) => `${cell.x},${cell.y}`).join("|");
+                if (
+                    !best ||
+                    displacement < best.displacement ||
+                    (displacement === best.displacement && signature < best.signature)
+                ) {
+                    best = { cells: assigned.map((cell) => ({ ...cell })), displacement, signature };
+                }
+                return;
+            }
+            const unit = selected[index];
+            const original = inherited.get(unit.getId())!;
+            for (const base of availableBases[index]) {
+                const footprintKeys = footprintCellsForAnchor(unit, base).map(key);
+                if (footprintKeys.some((cellKey) => used.has(cellKey))) continue;
+                footprintKeys.forEach((cellKey) => used.add(cellKey));
+                assigned.push(base);
+                visit(index + 1, displacement + Math.abs(original.x - base.x) + Math.abs(original.y - base.y));
+                assigned.pop();
+                footprintKeys.forEach((cellKey) => used.delete(cellKey));
+            }
+        };
+        visit(0, 0);
+        return best;
+    };
+    const anchors = [...legal]
+        .map((cellKey) => ({ x: cellKey >> 4, y: cellKey & 0xf }))
+        .filter((anchor) => craftCells(anchor).every((cell) => onBoard(cell) && legal.has(key(cell))))
+        .sort((left, right) => left.y - right.y || left.x - right.x);
+    const recipients = units
+        .filter((unit) => !unit.isDead())
+        .sort(
+            (left, right) =>
+                v08BlacksmithCraftRecipientValue(right) - v08BlacksmithCraftRecipientValue(left) ||
+                left.getId().localeCompare(right.getId()),
+        );
+    if (recipients.length < 2 || !anchors.length) return inherited;
+    type Candidate = {
+        selected: Unit[];
+        cells: XY[];
+        value: number;
+        displacement: number;
+        anchor: XY;
+        signature: string;
+    };
+    const better = (c: Candidate, i: Candidate | undefined): boolean =>
+        !i ||
+        c.value > i.value ||
+        (c.value === i.value &&
+            (c.displacement < i.displacement ||
+                (c.displacement === i.displacement &&
+                    (c.anchor.y < i.anchor.y ||
+                        (c.anchor.y === i.anchor.y &&
+                            (c.anchor.x < i.anchor.x || (c.anchor.x === i.anchor.x && c.signature < i.signature)))))));
+    for (let count = Math.min(4, recipients.length); count >= 2; count -= 1) {
+        let best: Candidate | undefined;
+        for (const selected of combinations(recipients, count)) {
+            const selectedIds = new Set(selected.map((unit) => unit.getId()));
+            const fixedCells = new Set<number>();
+            for (const unit of units) {
+                if (selectedIds.has(unit.getId())) continue;
+                for (const cell of footprintCellsForAnchor(unit, inherited.get(unit.getId())!))
+                    fixedCells.add(key(cell));
+            }
+            const value = selected.reduce(
+                (total, unit) => Math.min(Number.MAX_SAFE_INTEGER, total + v08BlacksmithCraftRecipientValue(unit)),
+                0,
+            );
+            for (const anchor of anchors) {
+                if (craftCells(anchor).some((cell) => fixedCells.has(key(cell)))) continue;
+                const assignment = bestAssignment(selected, anchor, fixedCells);
+                if (!assignment) continue;
+                const candidate = {
+                    selected,
+                    cells: assignment.cells,
+                    value,
+                    displacement: assignment.displacement,
+                    anchor,
+                    signature: `${selected.map((unit) => unit.getId()).join("|")}@${assignment.signature}`,
+                };
+                if (better(candidate, best)) best = candidate;
+            }
+        }
+        if (best) {
+            const composed = new Map([...inherited].map(([unitId, cell]) => [unitId, { x: cell.x, y: cell.y }]));
+            best.selected.forEach((unit, index) => composed.set(unit.getId(), { ...best!.cells[index] }));
+            return composed;
+        }
+    }
+    return inherited;
+};
+
+const seededRandom = (seed: number): (() => number) => {
+    let state = seed >>> 0;
+    return () => {
+        state = (state + 0x6d2b79f5) >>> 0;
+        let t = state;
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+};
+
+describe("v0.8 Blacksmith Craft placement search", () => {
+    it("chooses the exhaustive search's layout on random boards", () => {
+        let moved = 0;
+        let protectedBoards = 0;
+        for (let seed = 1; seed <= 160; seed += 1) {
+            const random = seededRandom(seed);
+            const combat = createCombatTestContext();
+            const placement = new RectanglePlacement(
+                testGridSettings,
+                PlacementPositionType.LEFT_BOTTOM,
+                3 + (seed % 3),
+            );
+            const legal = placement.possibleCellHashes();
+            const units: Unit[] = [blacksmith()];
+            const extra = 2 + Math.floor(random() * 5);
+            for (let index = 0; index < extra; index += 1) {
+                const roll = random();
+                const large = roll < 0.3;
+                const ranged = !large && random() < 0.4;
+                const protector = large && random() < 0.5 ? (random() < 0.5 ? "Abomination" : "Angel") : undefined;
+                units.push(
+                    createTestUnit({
+                        team: LEFT,
+                        name: protector ?? `Ally ${index}`,
+                        size: large ? PBTypes.UnitSizeVals.LARGE : PBTypes.UnitSizeVals.SMALL,
+                        attackType: ranged ? RANGE : MELEE,
+                        rangeShots: ranged ? 1 + Math.floor(random() * 8) : 0,
+                        damageMax: 1 + Math.floor(random() * 4) * 5,
+                        amountAlive: 1 + Math.floor(random() * 3) * 10,
+                        ...(protector === "Abomination"
+                            ? {
+                                  auraEffects: ["Flesh Shield"],
+                                  auraRanges: [1 + Math.floor(random() * 2)],
+                                  auraIsBuff: [true],
+                              }
+                            : {}),
+                    }),
+                );
+            }
+            const occupied = new Set<number>();
+            const inherited = new Map<string, XY>();
+            const cells = [...legal].map((cellKey) => ({ x: cellKey >> 4, y: cellKey & 0xf }));
+            const placed: Unit[] = [];
+            for (const unit of units) {
+                for (let attempt = 0; attempt < 40; attempt += 1) {
+                    const base = cells[Math.floor(random() * cells.length)];
+                    const footprint = footprintCellsForAnchor(unit, base).map((cell) => (cell.x << 4) | cell.y);
+                    if (!footprint.every((cellKey) => legal.has(cellKey) && !occupied.has(cellKey))) continue;
+                    footprint.forEach((cellKey) => occupied.add(cellKey));
+                    inherited.set(unit.getId(), base);
+                    placed.push(unit);
+                    combat.unitsHolder.addUnit(unit);
+                    break;
+                }
+            }
+            const context: IPlacementContext = {
+                team: LEFT,
+                grid: combat.grid,
+                unitsHolder: combat.unitsHolder,
+                pathHelper: new PathHelper(testGridSettings),
+                placement,
+                publicOpponentCreatureIds: [PBTypes.CreatureVals.SQUIRE],
+                setupPlacementPolicy: "public-roster",
+            };
+            const expected = exhaustiveCraftPlacement(placed, context, inherited);
+            const actual = v08BlacksmithCraftPlacement(placed, context, inherited);
+            expect(actual === inherited).toBe(expected === inherited);
+            expect([...actual].sort()).toEqual([...expected].sort());
+            if (expected !== inherited) moved += 1;
+            if (placed.some((unit) => v08BacklineProtectorKind(unit) !== undefined)) protectedBoards += 1;
+        }
+        expect(moved).toBeGreaterThan(80);
+        expect(protectedBoards).toBeGreaterThan(30);
     });
 });

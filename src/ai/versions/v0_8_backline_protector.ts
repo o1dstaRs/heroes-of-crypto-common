@@ -919,12 +919,42 @@ const betterAngelPlacement = (
     );
 };
 
+interface IFreeFootprint {
+    readonly base: XY;
+    readonly cells: XY[];
+    readonly keys: number[];
+}
+
+/** The legal bases whose footprint lies on legal cells outside `occupied`, in `legalCells` order. */
+const freeFootprints = (
+    unit: Unit,
+    legalCells: readonly XY[],
+    legal: ReadonlySet<number>,
+    occupied: ReadonlySet<number>,
+): IFreeFootprint[] => {
+    const free: IFreeFootprint[] = [];
+    for (const base of legalCells) {
+        const cells = footprintForBase(unit, base);
+        const keys = cells.map(placementCellKey);
+        if (keys.every((key) => legal.has(key) && !occupied.has(key))) free.push({ base, cells, keys });
+    }
+    return free;
+};
+
+const sharesCell = (left: readonly number[], right: readonly number[]): boolean =>
+    left.some((key) => right.includes(key));
+
 /**
  * Angel is a flyer and therefore is not part of layoutRevealPlacement's ground-bodyguard pool. Re-seat Angel and
  * its two highest-value wards after the legal base layout is complete, keeping every other stack fixed. This
  * turns the generic opposite-corners firing line into an actual range-2 Arrows Wingshield group.
+ *
+ * The search visits Angel, primary and secondary bases in `legalCells` order and keeps the first of equally ranked
+ * candidates, so it expands each footprint once, considers only the wards' bases within the Angel's range, and skips
+ * an Angel base whose own terms (covered wards, frontness, edgeness) already rank it below the best candidate: none
+ * of its candidates could replace it. Exported for the test that checks it against the exhaustive search.
  */
-const optimizeAngelPlacement = (
+export const optimizeV08AngelPlacement = (
     units: readonly Unit[],
     context: IPlacementContext,
     wards: readonly Unit[],
@@ -973,63 +1003,90 @@ const optimizeAngelPlacement = (
             for (const cell of footprintForBase(placedUnit, base)) occupied.add(placementCellKey(cell));
         }
         const range = V08_ANGEL_SCREEN_RANGE;
-        const footprintIsFree = (cells: readonly XY[], extraOccupied: ReadonlySet<number> = occupied): boolean =>
-            cells.every((cell) => legal.has(placementCellKey(cell)) && !extraOccupied.has(placementCellKey(cell)));
+        const primaryOptions = freeFootprints(primary.ward, legalCells, legal, occupied);
+        const secondaryOptions = freeFootprints(secondary.ward, legalCells, legal, occupied);
+        // An edge with no moved endpoint keeps both inherited bases, and held when it was recorded.
+        const movedSlot = (unit: Unit): number =>
+            unit.getId() === angel.getId()
+                ? 1
+                : unit.getId() === primary.ward.getId()
+                  ? 2
+                  : unit.getId() === secondary.ward.getId()
+                    ? 3
+                    : 0;
+        const movedEdges = requiredProtectorEdges.flatMap(({ protector, beneficiary, range: edgeRange }) => {
+            const protectorSlot = movedSlot(protector);
+            const beneficiarySlot = movedSlot(beneficiary);
+            if (!protectorSlot && !beneficiarySlot) return [];
+            return [
+                {
+                    protectorSlot,
+                    beneficiarySlot,
+                    protectorCells: footprintForBase(protector, placements.get(protector.getId())!),
+                    beneficiaryCells: footprintForBase(beneficiary, placements.get(beneficiary.getId())!),
+                    range: edgeRange,
+                },
+            ];
+        });
         let best: IAngelPlacementCandidate | undefined;
-        for (const base of legalCells) {
-            const cells = footprintForBase(angel, base);
-            if (!footprintIsFree(cells)) continue;
-            const angelKeys = new Set([...occupied, ...cells.map(placementCellKey)]);
-            for (const primaryBase of legalCells) {
-                const primaryCells = footprintForBase(primary.ward, primaryBase);
-                if (!footprintIsFree(primaryCells, angelKeys) || footprintDistance(cells, primaryCells) > range) {
-                    continue;
-                }
-                const primaryKeys = new Set([...angelKeys, ...primaryCells.map(placementCellKey)]);
-                for (const secondaryBase of legalCells) {
-                    const secondaryCells = footprintForBase(secondary.ward, secondaryBase);
+        for (const angelOption of freeFootprints(angel, legalCells, legal, occupied)) {
+            const { base, cells } = angelOption;
+            const additionallyCovered = angelWards
+                .slice(2)
+                .filter(({ cells: wardCells }) => footprintDistance(cells, wardCells) <= range);
+            const covered = [primary.ward, secondary.ward, ...additionallyCovered.map(({ ward }) => ward)];
+            const coveredValue = totalWardValue(covered);
+            const coveredCount = covered.length;
+            const baseFrontness = frontness(base);
+            const baseEdgeness = edgeness(base);
+            if (
+                best &&
+                (coveredValue !== best.coveredValue
+                    ? coveredValue < best.coveredValue
+                    : coveredCount !== best.coveredCount
+                      ? coveredCount < best.coveredCount
+                      : baseFrontness !== best.frontness
+                        ? baseFrontness > best.frontness
+                        : baseEdgeness < best.edgeness)
+            ) {
+                continue;
+            }
+            const inRange = (option: IFreeFootprint): boolean =>
+                !sharesCell(option.keys, angelOption.keys) && footprintDistance(cells, option.cells) <= range;
+            const primaries = primaryOptions.filter(inRange);
+            const secondaries = secondaryOptions.filter(inRange);
+            for (const primaryOption of primaries) {
+                for (const secondaryOption of secondaries) {
+                    if (sharesCell(secondaryOption.keys, primaryOption.keys)) continue;
+                    const slotCells = (slot: number, inherited: XY[]): XY[] =>
+                        slot === 1
+                            ? cells
+                            : slot === 2
+                              ? primaryOption.cells
+                              : slot === 3
+                                ? secondaryOption.cells
+                                : inherited;
                     if (
-                        !footprintIsFree(secondaryCells, primaryKeys) ||
-                        footprintDistance(cells, secondaryCells) > range
+                        movedEdges.some(
+                            (edge) =>
+                                footprintDistance(
+                                    slotCells(edge.protectorSlot, edge.protectorCells),
+                                    slotCells(edge.beneficiarySlot, edge.beneficiaryCells),
+                                ) > edge.range,
+                        )
                     ) {
                         continue;
                     }
-                    const movedBases = new Map<string, XY>([
-                        [angel.getId(), base],
-                        [primary.ward.getId(), primaryBase],
-                        [secondary.ward.getId(), secondaryBase],
-                    ]);
-                    const preservesProtectorEdges = requiredProtectorEdges.every(
-                        ({ protector, beneficiary, range: edgeRange }) => {
-                            const protectorBase =
-                                movedBases.get(protector.getId()) ?? placements.get(protector.getId());
-                            const beneficiaryBase =
-                                movedBases.get(beneficiary.getId()) ?? placements.get(beneficiary.getId());
-                            return (
-                                !!protectorBase &&
-                                !!beneficiaryBase &&
-                                footprintDistance(
-                                    footprintForBase(protector, protectorBase),
-                                    footprintForBase(beneficiary, beneficiaryBase),
-                                ) <= edgeRange
-                            );
-                        },
-                    );
-                    if (!preservesProtectorEdges) continue;
-                    const additionallyCovered = angelWards
-                        .slice(2)
-                        .filter(({ cells: wardCells }) => footprintDistance(cells, wardCells) <= range);
-                    const covered = [primary.ward, secondary.ward, ...additionallyCovered.map(({ ward }) => ward)];
                     const candidate: IAngelPlacementCandidate = {
                         base,
-                        primaryBase,
-                        secondaryBase,
-                        coveredValue: totalWardValue(covered),
-                        coveredCount: covered.length,
-                        frontness: frontness(base),
-                        edgeness: edgeness(base),
-                        wardFrontness: frontness(primaryBase) + frontness(secondaryBase),
-                        wardEdgeness: edgeness(primaryBase) + edgeness(secondaryBase),
+                        primaryBase: primaryOption.base,
+                        secondaryBase: secondaryOption.base,
+                        coveredValue,
+                        coveredCount,
+                        frontness: baseFrontness,
+                        edgeness: baseEdgeness,
+                        wardFrontness: frontness(primaryOption.base) + frontness(secondaryOption.base),
+                        wardEdgeness: edgeness(primaryOption.base) + edgeness(secondaryOption.base),
                     };
                     if (betterAngelPlacement(candidate, best)) best = candidate;
                 }
@@ -1095,7 +1152,7 @@ export function v08BacklineProtectorPlacement(units: Unit[], context: IPlacement
         excludedGuardUnitIds: inactiveQueenIds,
         preferredBacklineUnitIds: wards.map((unit) => unit.getId()),
     });
-    return optimizeAngelPlacement(
+    return optimizeV08AngelPlacement(
         units,
         context,
         wards,
