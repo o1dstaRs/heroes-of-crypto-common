@@ -479,8 +479,13 @@ fn meleeByPolicy(c: *ai.Ctx, out: *ai.Decision) void {
     const mp = c.actualPath();
     const routes = if (u.canMove()) mp.known() else mp.known()[0..0];
     const actor_safe = s.fight.n_fire == 0 and u.amount_alive > 0;
+    // Every filter below is pure, so the cheapest goes first: a stand near no enemy strikes nothing.
+    var near_enemy: util.NearMask = .{};
+    for (enemy_cells[0..n_enemies]) |*ec| near_enemy.add(ec.slice());
+    near_enemy.close();
     for (routes) |*r| {
         const fp = ai.footprintForAnchor(u, r.cell);
+        if (near_enemy.missesAll(fp.slice())) continue;
         if (!engine.cellsFreeFor(s, c.ui, fp.slice())) continue;
         if (!actor_safe and !ai.sameCell(r.cell, base)) {
             var route: [64]Cell = undefined;

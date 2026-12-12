@@ -790,6 +790,97 @@ fn rolloutTrace(gpa: std.mem.Allocator, state_file: []const u8, request_file: []
     return true;
 }
 
+/// `hoc-sim rollout-bench <dir> [--reps N]`: replays dumped hoc_rollouts calls (`NNNNN.state.json`, `NNNNN.req.json`
+/// and `NNNNN.out.json`, the values TypeScript received), checks every value bit for bit and times the state loads
+/// and the rollouts apart. Exits 1 on any differing value.
+fn rolloutBench(gpa: std.mem.Allocator, dir_path: []const u8, reps: usize) !bool {
+    const ffi = @import("ffi.zig");
+    const Case = struct { state: []u8, req: []u8, values: []f64 };
+    var cases: std.ArrayList(Case) = .empty;
+    defer {
+        for (cases.items) |c| {
+            gpa.free(c.state);
+            gpa.free(c.req);
+            gpa.free(c.values);
+        }
+        cases.deinit(gpa);
+    }
+    var dir = try std.fs.cwd().openDir(dir_path, .{ .iterate = true });
+    defer dir.close();
+    var names: std.ArrayList([]u8) = .empty;
+    defer {
+        for (names.items) |n| gpa.free(n);
+        names.deinit(gpa);
+    }
+    var it = dir.iterate();
+    while (try it.next()) |entry| {
+        if (entry.name[0] == '.' or !std.mem.endsWith(u8, entry.name, ".req.json")) continue;
+        try names.append(gpa, try gpa.dupe(u8, entry.name[0 .. entry.name.len - ".req.json".len]));
+    }
+    std.mem.sort([]u8, names.items, {}, struct {
+        fn lt(_: void, a: []u8, b: []u8) bool {
+            return std.mem.order(u8, a, b) == .lt;
+        }
+    }.lt);
+    for (names.items) |name| {
+        var buf: [256]u8 = undefined;
+        const state = try dir.readFileAlloc(gpa, try std.fmt.bufPrint(&buf, "{s}.state.json", .{name}), 1 << 30);
+        const req = try dir.readFileAlloc(gpa, try std.fmt.bufPrint(&buf, "{s}.req.json", .{name}), 1 << 30);
+        const out = try dir.readFileAlloc(gpa, try std.fmt.bufPrint(&buf, "{s}.out.json", .{name}), 1 << 30);
+        defer gpa.free(out);
+        const parsed = try std.json.parseFromSlice(struct { values: []f64, turns: u64 }, gpa, out, .{});
+        defer parsed.deinit();
+        try cases.append(gpa, .{ .state = state, .req = req, .values = try gpa.dupe(f64, parsed.value.values) });
+    }
+    const e = ffi.hoc_engine_new() orelse return error.NoEngine;
+    defer ffi.hoc_engine_free(e);
+    var values: [4096]f64 = undefined;
+    // Thread CPU time, not wall time: the bench host is often shared.
+    const cpuNow = struct {
+        fn f() u64 {
+            const t = std.posix.clock_gettime(std.posix.CLOCK.THREAD_CPUTIME_ID) catch return 0;
+            return @as(u64, @intCast(t.sec)) * std.time.ns_per_s + @as(u64, @intCast(t.nsec));
+        }
+    }.f;
+    var load_ns: u64 = 0;
+    var run_ns: u64 = 0;
+    var differ: usize = 0;
+    var hash = std.hash.Wyhash.init(0);
+    var turns: u64 = 0;
+    for (0..reps) |rep| {
+        for (cases.items, 0..) |c, i| {
+            const t0 = cpuNow();
+            const h = ffi.hoc_state_load(e, c.state.ptr, c.state.len) orelse {
+                std.debug.print("case {d}: {s}\n", .{ i, std.mem.span(ffi.hoc_last_error(e)) });
+                return false;
+            };
+            const t1 = cpuNow();
+            const n = ffi.hoc_rollouts(e, h, c.req.ptr, c.req.len, &values, values.len, 0);
+            const t2 = cpuNow();
+            load_ns += t1 - t0;
+            run_ns += t2 - t1;
+            turns += e.stats.turns;
+            ffi.hoc_state_free(e, h);
+            if (n < 0) {
+                std.debug.print("case {d}: {s}\n", .{ i, std.mem.span(ffi.hoc_last_error(e)) });
+                return false;
+            }
+            const got = values[0..@intCast(n)];
+            if (got.len != c.values.len or !std.mem.eql(u64, @ptrCast(got), @ptrCast(c.values))) {
+                differ += 1;
+                if (rep == 0 and differ <= 5) std.debug.print("case {d} ({s}) differs\n", .{ i, names.items[i] });
+            }
+            if (rep == 0) hash.update(std.mem.sliceAsBytes(got));
+        }
+    }
+    const per = @as(f64, @floatFromInt(cases.items.len * reps));
+    std.debug.print(
+        "rollout-bench: {d} calls x {d} reps (thread CPU): rollouts {d:.3} ms/call, load {d:.3} ms/call, {d:.0} ns/turn, {d} differ (check {x})\n",
+        .{ cases.items.len, reps, @as(f64, @floatFromInt(run_ns)) / 1e6 / per, @as(f64, @floatFromInt(load_ns)) / 1e6 / per, @as(f64, @floatFromInt(run_ns)) / @as(f64, @floatFromInt(@max(turns, 1))), differ, hash.final() },
+    );
+    return differ == 0;
+}
+
 fn nativeBenchWorker(inits: []const st.State, r0s: []const u32, reps: usize, out_games: *u64, out_check: *u64) void {
     var n: u64 = 0;
     var check: u64 = 0;
@@ -851,7 +942,7 @@ pub fn main() !void {
     const args = try std.process.argsAlloc(gpa);
     defer std.process.argsFree(gpa, args);
     if (args.len < 3) {
-        std.debug.print("usage: hoc-sim (parity|native|resume|bench|native-bench|paths) <recording.jsonl> [--max-fail N] [--reps N] [--threads N]\n       hoc-sim play-state <state.json> [--max-laps N]\n       hoc-sim rollout-trace <state.json> <request.json> [--pair K]\n", .{});
+        std.debug.print("usage: hoc-sim (parity|native|resume|bench|native-bench|paths) <recording.jsonl> [--max-fail N] [--reps N] [--threads N]\n       hoc-sim play-state <state.json> [--max-laps N]\n       hoc-sim rollout-trace <state.json> <request.json> [--pair K]\n       hoc-sim rollout-bench <dir> [--reps N]\n", .{});
         std.process.exit(2);
     }
     const cmd = args[1];
@@ -876,6 +967,8 @@ pub fn main() !void {
         try nativeBench(gpa, path_arg, argValue(args, "--reps", 5), argValue(args, "--threads", 1));
     } else if (std.mem.eql(u8, cmd, "paths")) {
         if (!try pathCheck(gpa, path_arg, argValue(args, "--max-fail", 10))) std.process.exit(1);
+    } else if (std.mem.eql(u8, cmd, "rollout-bench")) {
+        if (!try rolloutBench(gpa, path_arg, argValue(args, "--reps", 1))) std.process.exit(1);
     } else if (std.mem.eql(u8, cmd, "bench")) {
         try bench(gpa, path_arg, argValue(args, "--reps", 5), argValue(args, "--threads", 1));
     } else {

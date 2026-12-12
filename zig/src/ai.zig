@@ -732,8 +732,8 @@ pub fn doFindTarget(c: *Ctx) ?AIAction {
                             s.ai_prev_target[c.ui] = @intCast(target);
                             return .{ .kind = .melee, .move = unit_cell, .attack = .{ .x = x, .y = y }, .paths = mp };
                         }
-                        if (!canLandAt(s, c.ui, lc)) continue;
                         const r = mp.get(pathing.key(lc.x, lc.y)) orelse continue;
+                        if (!canLandAt(s, c.ui, lc)) continue;
                         const weight = r.weight;
                         if (!(weight < closest_distance)) continue;
                         closest_distance = weight;
@@ -794,6 +794,9 @@ pub fn doFindTarget(c: *Ctx) ?AIAction {
                 const target = selectableTargetAt(s, c.ui, .{ .x = x, .y = y }) orelse continue;
                 var depth: i32 = 0;
                 while (depth < 7) : (depth += 1) {
+                    // A deeper layer can no longer win (the comparison below ranks depth first), and nothing in a
+                    // layer has a side effect past depth 0: stop.
+                    if (@as(f64, @floatFromInt(depth)) > result_depth) break;
                     buildLayer(c, .{ .x = x, .y = y }, depth + 1, body.slice(), &layer);
                     for (layer.cells[0..layer.n]) |lc| {
                         if (depth == 0 and sameCell(lc, unit_cell)) {
@@ -802,8 +805,9 @@ pub fn doFindTarget(c: *Ctx) ?AIAction {
                             if (u.has(.no_melee)) return .{ .kind = .move, .move = unit_cell, .paths = mp };
                             return .{ .kind = .melee, .move = unit_cell, .attack = .{ .x = x, .y = y }, .paths = mp };
                         }
-                        if (!canLandAt(s, c.ui, lc)) continue;
+                        // Both filters are pure: the route lookup, cheaper and usually empty, goes first.
                         const r = mp.get(pathing.key(lc.x, lc.y)) orelse continue;
+                        if (!canLandAt(s, c.ui, lc)) continue;
                         const movement = r.weight;
                         const left = cellDistance(lc, .{ .x = x, .y = y });
                         const fd: f64 = @floatFromInt(depth);

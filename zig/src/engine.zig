@@ -1071,7 +1071,7 @@ pub fn tryRevive(s: *State, ui: u8) bool {
     u.killed_by_triumphant_roar = false;
     // deleteAllEffects, deleteAllBuffs (the " Augment" display rows stay, objects none), deleteAllDebuffs; each list
     // that held a Helping Hand row notifies once it is cleared.
-    u.effects.len = 0;
+    u.effects.truncate(0);
     const hh_buff = s.helping_hand and u.buffs.find(.helping_hand) != null;
     const rally = if (u.buffs.get(.triumphant_roar)) |buff| buff.* else null;
     var w: u8 = 0;
@@ -1080,12 +1080,12 @@ pub fn tryRevive(s: *State, ui: u8) bool {
         u.buffs.items[w] = b;
         w += 1;
     }
-    u.buffs.len = w;
+    u.buffs.truncate(w);
     u.aug_orphans = w;
     if (rally) |buff| abilities.pushChecked(s, &u.buffs, buff);
     if (hh_buff) helpingHandChanged(s, st.NO_UID);
     const hh_debuff = s.helping_hand and u.debuffs.find(.helping_hand) != null;
-    u.debuffs.len = 0;
+    u.debuffs.truncate(0);
     if (hh_debuff) helpingHandChanged(s, st.NO_UID);
     u.target = -1; // resetTarget: initialUnitProperties.target is "" in scope
     _ = abilities.deleteAbility(s, u, .resurrection);

@@ -787,7 +787,7 @@ pub fn requestFor(e: *Engine, h: *const Handle, json: []const u8) ?rollout.Reque
 /// when `deadline_ns` (hoc_now_ns clock, 0 = none), the request's turnBudget or `out_cap` cut it; hoc_rollout_stats
 /// says which; hoc_rollout_pairs gives every pair's record), or -1 on an unsupported or malformed request or a rollout
 /// that reached unported code (hoc_last_error; fall back to TypeScript for the decision).
-export fn hoc_rollouts(eng: ?*Engine, handle: ?*const Handle, req_json: ?[*]const u8, req_len: usize, out_values: ?[*]f64, out_cap: usize, deadline_ns: u64) i32 {
+pub export fn hoc_rollouts(eng: ?*Engine, handle: ?*const Handle, req_json: ?[*]const u8, req_len: usize, out_values: ?[*]f64, out_cap: usize, deadline_ns: u64) i32 {
     const e = eng orelse return -1;
     e.clearError();
     e.stats = .{};

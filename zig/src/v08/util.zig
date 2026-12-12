@@ -498,6 +498,48 @@ pub fn footprintsNear(a: []const Cell, b: []const Cell) bool {
     return false;
 }
 
+/// The cells `near` some cell of a set, as a board mask (bit x * 16 + y): a pre-filter that settles, with one bit test
+/// per cell, that a footprint is near none of them (`missesAll`). A set with an off-board cell makes the mask all ones
+/// (its off-board neighbours are not representable), and an off-board footprint cell never misses.
+pub const NearMask = struct {
+    bits: u256 = 0,
+
+    pub fn add(self: *NearMask, cells: []const Cell) void {
+        for (cells) |c| {
+            if (c.x < 0 or c.x >= st.GRID or c.y < 0 or c.y >= st.GRID) {
+                self.bits = ~@as(u256, 0);
+                continue;
+            }
+            self.bits |= @as(u256, 1) << @intCast(c.x * st.GRID + c.y);
+        }
+    }
+
+    /// Dilates the added cells by one step in each direction (the Chebyshev ball of 1). Call once, after the adds.
+    pub fn close(self: *NearMask) void {
+        comptime std.debug.assert(st.GRID == 16);
+        if (self.bits == ~@as(u256, 0)) return;
+        // y +- 1 inside each 16-bit column (no carry between columns), then x +- 1 (whole columns).
+        const not_bottom: u256 = comptime blk: {
+            var m: u256 = 0;
+            for (0..16) |x| m |= @as(u256, 0xfffe) << (x * 16);
+            break :blk m;
+        };
+        const not_top: u256 = not_bottom >> 1;
+        const b = self.bits;
+        const col = b | ((b << 1) & not_bottom) | ((b >> 1) & not_top);
+        self.bits = col | (col << 16) | (col >> 16);
+    }
+
+    /// No cell of `fp` is near any added cell (exact: footprintsNear(fp, cells) is false for every added set).
+    pub inline fn missesAll(self: *const NearMask, fp: []const Cell) bool {
+        for (fp) |c| {
+            if (c.x < 0 or c.x >= st.GRID or c.y < 0 or c.y >= st.GRID) return false;
+            if (self.bits & (@as(u256, 1) << @intCast(c.x * st.GRID + c.y)) != 0) return false;
+        }
+        return true;
+    }
+};
+
 // =====================================================================================================================
 // isRangeAttackSideSelectable (src/grid/grid_math.ts), with its throughShot and ignoresStructures flags
 // =====================================================================================================================

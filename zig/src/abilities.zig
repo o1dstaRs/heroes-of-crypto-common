@@ -203,6 +203,15 @@ const ARROWS_WINGSHIELD_BLESSING_BIT: u32 = 8;
 const TIE_UP_THE_HORSES_BLESSING_BIT: u32 = 512;
 const WOLF_TRAIL_BLESSING_BIT: u32 = 1024;
 
+/// The blessing names as a spell-list id mask (the ids blessingBit maps to a non-zero bit).
+const BLESSING_IDS: u128 = blk: {
+    var m: u128 = 0;
+    for (@typeInfo(st.SpellId).@"enum".fields) |f| {
+        if (blessingBit(@enumFromInt(f.value)) != 0) m |= @as(u128, 1) << f.value;
+    }
+    break :blk m;
+};
+
 inline fn blessingBit(id: st.SpellId) u32 {
     return switch (id) {
         .luck_blessing => LUCK_BLESSING_BIT,
@@ -299,7 +308,10 @@ fn captureCensus(s: *const State) Census {
     for (s.holderOrder()) |i| {
         const u = &s.units[i];
         var carried: u32 = 0;
-        for (u.buffs.items[0..u.buffs.len]) |b| carried |= blessingBit(b.id);
+        // Only a unit holding a blessing row has one to scan for (the list's id mask).
+        if (u.buffs.ids & BLESSING_IDS != 0) {
+            for (u.buffs.items[0..u.buffs.len]) |b| carried |= blessingBit(b.id);
+        }
         c.carriers[i] = carried;
         c.carried |= carried;
         if (u.isDead() or !onGrid(u)) continue;
@@ -481,6 +493,7 @@ fn cleanAuraRows(list: anytype) void {
 
 /// Unit.getAppliedAuraEffect(name)?.getPower(): the last row of that name with aura laps.
 pub fn appliedAuraPower(u: *const Unit, id: st.SpellId) ?f64 {
+    if (!u.buffs.holds(id)) return null;
     var i: usize = u.buffs.len;
     while (i > 0) {
         i -= 1;

@@ -394,34 +394,68 @@ pub const SpellList = SpellListN(MAX_SPELLS);
 pub fn SpellListN(comptime cap: u8) type {
     return struct {
         items: [cap]AppliedSpell = undefined,
+        /// The ids held (bit `@intFromEnum(id)`): a lookup of an absent name, the common case, is one test, not a scan.
+        /// Every write to `items` or `len` goes through these methods (`truncate` for a rewrite in place).
+        ids: u128 = 0,
         len: u8 = 0,
 
         pub const capacity = cap;
         const Self = @This();
 
-        pub fn find(self: *const Self, id: SpellId) ?usize {
+        comptime {
+            std.debug.assert(@typeInfo(SpellId).@"enum".fields.len <= 128);
+        }
+
+        inline fn bit(id: SpellId) u128 {
+            return @as(u128, 1) << @as(u7, @intCast(@intFromEnum(id)));
+        }
+        pub inline fn holds(self: *const Self, id: SpellId) bool {
+            // Safe builds (the tests) check the mask against the entries at every lookup.
+            if (std.debug.runtime_safety) std.debug.assert(self.ids == self.held());
+            return self.ids & bit(id) != 0;
+        }
+        fn held(self: *const Self) u128 {
+            var m: u128 = 0;
+            for (self.items[0..self.len]) |s| m |= bit(s.id);
+            return m;
+        }
+        // The lookups inline their mask test (a constant bit at a call naming the id) and scan out of line.
+        pub inline fn find(self: *const Self, id: SpellId) ?usize {
+            if (!self.holds(id)) return null;
+            return self.scan(id);
+        }
+        /// The first entry's power (`getBuff(name)?.getPower()`, `getEffect(name)?.getPower()`).
+        pub inline fn power(self: *const Self, id: SpellId) ?f64 {
+            if (!self.holds(id)) return null;
+            return self.items[self.scan(id) orelse return null].power;
+        }
+        /// The first entry of that name (`getBuff(name)`, `getEffect(name)`).
+        pub inline fn get(self: *const Self, id: SpellId) ?*const AppliedSpell {
+            if (!self.holds(id)) return null;
+            return &self.items[self.scan(id) orelse return null];
+        }
+        fn scan(self: *const Self, id: SpellId) ?usize {
             for (self.items[0..self.len], 0..) |s, i| if (s.id == id) return i;
             return null;
         }
-        /// The first entry's power (`getBuff(name)?.getPower()`, `getEffect(name)?.getPower()`).
-        pub fn power(self: *const Self, id: SpellId) ?f64 {
-            for (self.items[0..self.len]) |s| if (s.id == id) return s.power;
-            return null;
-        }
-        /// The first entry of that name (`getBuff(name)`, `getEffect(name)`).
-        pub fn get(self: *const Self, id: SpellId) ?*const AppliedSpell {
-            for (self.items[0..self.len]) |*s| if (s.id == id) return s;
-            return null;
-        }
         pub fn removeAt(self: *Self, i: usize) void {
+            const gone = self.items[i].id;
             var j = i;
             while (j + 1 < self.len) : (j += 1) self.items[j] = self.items[j + 1];
             self.len -= 1;
+            for (self.items[0..self.len]) |s| if (s.id == gone) return;
+            self.ids &= ~bit(gone);
         }
         pub fn push(self: *Self, s: AppliedSpell) void {
             if (self.len >= cap) return;
             self.items[self.len] = s;
             self.len += 1;
+            self.ids |= bit(s.id);
+        }
+        /// Keeps the first `n` entries after a rewrite of `items[0..n]` in place.
+        pub fn truncate(self: *Self, n: u8) void {
+            self.len = n;
+            self.ids = self.held();
         }
         /// Unit.applyEffect / applyAuraEffect: a re-application deletes the old entry and appends at the end.
         pub fn replace(self: *Self, s: AppliedSpell) void {
@@ -430,6 +464,7 @@ pub fn SpellListN(comptime cap: u8) type {
         }
         /// deleteBuff / deleteDebuff / deleteEffect: every entry of that name, keeping the order of the rest.
         pub fn delete(self: *Self, id: SpellId) void {
+            if (!self.holds(id)) return;
             var i: usize = self.len;
             while (i > 0) {
                 i -= 1;
@@ -1381,8 +1416,11 @@ pub const Unit = struct {
     }
 
     /// getAbility: null when the unit lacks it or is Broken.
-    pub fn ability(self: *const Unit, id: AbilityId) ?*const Ability {
+    pub inline fn ability(self: *const Unit, id: AbilityId) ?*const Ability {
         if (!self.has(id)) return null;
+        return self.abilityScan(id);
+    }
+    fn abilityScan(self: *const Unit, id: AbilityId) ?*const Ability {
         for (self.abilities[0..self.n_abilities]) |*a| if (a.id == id) return a;
         return null;
     }
@@ -1420,6 +1458,7 @@ pub const Unit = struct {
     /// The first buff of an augment name among the rows that still have an object (getBuff / statBuffs: a revive's
     /// orphan display rows are skipped).
     pub fn augment(self: *const Unit, id: SpellId) ?*const AppliedSpell {
+        if (!self.buffs.holds(id)) return null;
         for (self.buffs.items[self.aug_orphans..self.buffs.len]) |*b| if (b.id == id) return b;
         return null;
     }

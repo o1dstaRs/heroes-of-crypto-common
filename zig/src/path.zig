@@ -136,6 +136,14 @@ pub const MovePath = struct {
 const Bits = struct {
     w: [4]u64 = .{ 0, 0, 0, 0 },
 
+    /// The set whose key k is bit k of `x`.
+    inline fn of(x: u256) Bits {
+        return .{ .w = .{ @truncate(x), @truncate(x >> 64), @truncate(x >> 128), @truncate(x >> 192) } };
+    }
+    inline fn int(self: *const Bits) u256 {
+        return @as(u256, self.w[0]) | @as(u256, self.w[1]) << 64 | @as(u256, self.w[2]) << 128 | @as(u256, self.w[3]) << 192;
+    }
+
     inline fn has(self: *const Bits, k: u8) bool {
         return self.w[k >> 6] & (@as(u64, 1) << @intCast(k & 63)) != 0;
     }
@@ -485,6 +493,97 @@ fn Geometry(comptime fly: bool) type {
 
 /// The first walk (pass `.none`, or `.first` with vines on the board): one route per cell, the first dequeued parent that
 /// can afford it. Kept apart from the strider's pass (and its shared Geometry) so the vine-free walk stays as tight.
+/// One search's board masks, bit key(x, y) each. Cell masks: `nonzero` (at() != 0). Anchor masks (the anchor and the
+/// footprint cells it covers): `blocked` (a body cell blocks, the unit's own start cells excepted: calculateMovePath's
+/// footprint test), `lava` (a lava cell, for a flyer or a fire walker: crossesLava; 0 otherwise) and `threat` (a
+/// walker's footprint holds a non-zero aggr value; 0 for a flyer).
+const BoardMasks = struct { blocked: u256, lava: u256, nonzero: u256, threat: u256 };
+
+/// An anchor mask from a cell mask: anchor key = cell key + dx * 16 + dy for each footprint offset. A shift can carry a
+/// column's top cell into the next column's bottom rows, which are never anchors (y < h - 1).
+inline fn anchorMask(cells: u256, off_x: *const [4]i32, off_y: *const [4]i32, n_off: usize) u256 {
+    var a: u256 = 0;
+    for (0..n_off) |i| a |= cells << @intCast(off_x[i] * st.GRID + off_y[i]);
+    return a;
+}
+
+fn boardMasks(comptime fly: bool, m: *const Matrix, p: Params, initial: *const Bits, off_x: *const [4]i32, off_y: *const [4]i32, n_off: usize) BoardMasks {
+    comptime std.debug.assert(st.GRID == 16);
+    const flat: @Vector(256, i8) = @as([256]i8, @bitCast(m.*));
+    const nonzero: u256 = @bitCast(flat != @as(@Vector(256, i8), @splat(0)));
+    const lava: u256 = @bitCast(flat == @as(@Vector(256, i8), @splat(LAVA)));
+    // blocksBody per cell
+    const body: u256 = if (fly)
+        nonzero & ~lava & ~@as(u256, @bitCast(flat == @as(@Vector(256, i8), @splat(WATER))))
+    else if (p.made_of_fire) nonzero & ~lava else nonzero;
+    var masks = BoardMasks{
+        .blocked = anchorMask(body & ~initial.int(), off_x, off_y, n_off),
+        .lava = if (fly or p.made_of_fire) anchorMask(lava, off_x, off_y, n_off) else 0,
+        .nonzero = nonzero,
+        .threat = 0,
+    };
+    if (!fly) {
+        const threat: @Vector(256, i16) = @as([256]i16, @bitCast(p.aggr.*));
+        masks.threat = anchorMask(@bitCast(threat != @as(@Vector(256, i16), @splat(0))), off_x, off_y, n_off);
+    }
+    return masks;
+}
+
+/// calculateMovePath's neighbour order: L, U, D, R, LD, LU, RD, RU.
+const NEIGHBOUR_DX = [8]i32{ -1, 0, 0, 1, -1, -1, 1, 1 };
+const NEIGHBOUR_DY = [8]i32{ 0, 1, -1, 0, -1, 1, -1, 1 };
+
+/// The visited table as one bit column per board column, framed by always-set cells: column x is `col[x + 1]`, cell y
+/// its bit y + 1. The frame (the board's edges) and the cells outside the anchor range (x < w - 1 or y < h - 1) start
+/// set, so a cell's 3x3 window of clear bits is exactly the neighbour scan's bounds-and-visited test.
+const Visited = struct {
+    col: [st.GRID + 2]u32,
+
+    const FRAME: u32 = 1 | (1 << (st.GRID + 1));
+
+    fn init(blocked: u256, w: i32, h: i32) Visited {
+        var v: Visited = undefined;
+        v.col[0] = ~@as(u32, 0);
+        v.col[st.GRID + 1] = ~@as(u32, 0);
+        // rows below the anchor range: y < h - 1 (bits 1 .. h - 1)
+        const low_rows: u32 = ((@as(u32, 1) << @intCast(h)) - 1) & ~@as(u32, 1);
+        for (0..st.GRID) |x| {
+            const blocked_col: u32 = @as(u16, @truncate(blocked >> @intCast(x * st.GRID)));
+            v.col[x + 1] = if (@as(i32, @intCast(x)) < w - 1) ~@as(u32, 0) else FRAME | low_rows | (blocked_col << 1);
+        }
+        return v;
+    }
+
+    inline fn put(self: *Visited, x: i32, y: i32) void {
+        self.col[@intCast(x + 1)] |= @as(u32, 1) << @intCast(y + 1);
+    }
+
+    /// The open neighbours of `c` as a mask over NEIGHBOUR_DX/DY's order.
+    inline fn open(self: *const Visited, c: Cell) u8 {
+        const x: usize = @intCast(c.x);
+        const sh: u5 = @intCast(c.y);
+        const window: u9 = @intCast(((self.col[x] >> sh) & 7) | (((self.col[x + 1] >> sh) & 7) << 3) | (((self.col[x + 2] >> sh) & 7) << 6));
+        return OPEN_NEIGHBOURS[window];
+    }
+};
+
+/// A 3x3 window of set (closed) bits -> its clear neighbours in NEIGHBOUR order. Window bit 3 * column + row, column 0
+/// to the left, row 0 below.
+const OPEN_NEIGHBOURS: [512]u8 = blk: {
+    @setEvalBranchQuota(20000);
+    var t: [512]u8 = undefined;
+    for (0..512) |window| {
+        var mask: u8 = 0;
+        for (0..8) |d| {
+            const column = NEIGHBOUR_DX[d] + 1;
+            const row = NEIGHBOUR_DY[d] + 1;
+            if (window & (1 << (3 * column + row)) == 0) mask |= 1 << d;
+        }
+        t[window] = mask;
+    }
+    break :blk t;
+};
+
 fn search(comptime fly: bool, comptime pass: Pass, m: *const Matrix, p: Params, out: *MovePath) void {
     // Field by field: a whole-struct `.{}` would build and copy the full route array.
     out.n = 0;
@@ -519,9 +618,16 @@ fn search(comptime fly: bool, comptime pass: Pass, m: *const Matrix, p: Params, 
         if (cx >= 0 and cy >= 0) initial.put(key(cx, cy));
     }
 
-    var visited: Bits = .{};
+    // The board as bit masks over keys, built once with vector compares; the walk then tests a bit where it scanned a
+    // footprint. Blocked anchors start out visited: the walk only ever marked them visited, and nothing but the neighbour
+    // scan reads `visited`.
+    const masks = boardMasks(fly, m, p, &initial, &off_x, &off_y, n_off);
+    var visited = Visited.init(masks.blocked, w, h);
+    const lava_anchors = Bits.of(masks.lava);
+    const nonzero = Bits.of(masks.nonzero);
+    const threatened = Bits.of(masks.threat);
     var allowed: Bits = .{};
-    visited.put(key(start.x, start.y));
+    visited.put(start.x, start.y);
     _ = out.append(.{ .cell = start, .parent = -1, .weight = 0, .remaining = p.max_steps, .first_aggr_met = false });
 
     const Ctx = struct {
@@ -534,12 +640,19 @@ fn search(comptime fly: bool, comptime pass: Pass, m: *const Matrix, p: Params, 
         off_x: *const [4]i32,
         off_y: *const [4]i32,
         n_off: usize,
+        nonzero: *const Bits,
+        threatened: *const Bits,
 
         inline fn covers(self: @This(), anchor: Cell, x: i32, y: i32) bool {
             return x <= anchor.x and x > anchor.x - self.w and y <= anchor.y and y > anchor.y - self.h;
         }
 
-        fn shears(self: @This(), from: Cell, to: Cell) bool {
+        /// at(m, x, y) != 0 for a cell on the board.
+        inline fn occupied(self: @This(), x: i32, y: i32) bool {
+            return self.nonzero.has(key(x, y));
+        }
+
+        inline fn shears(self: @This(), from: Cell, to: Cell) bool {
             const sx = to.x - from.x;
             const sy = to.y - from.y;
             for (0..2) |route| {
@@ -556,7 +669,9 @@ fn search(comptime fly: bool, comptime pass: Pass, m: *const Matrix, p: Params, 
         }
 
         /// aggr(): the enemy-threat multiplier; flips the parent's firstAggrMet on the first threatened cell.
-        fn aggr(self: @This(), n: Cell, parent: *Route) f64 {
+        inline fn aggr(self: @This(), n: Cell, parent: *Route) f64 {
+            // No threat under the footprint: the mean of ones is exactly 1, which never flips firstAggrMet.
+            if (!self.threatened.has(key(n.x, n.y))) return 1;
             const board = self.p.aggr;
             var sum: f64 = 0;
             var count: f64 = undefined;
@@ -584,89 +699,44 @@ fn search(comptime fly: bool, comptime pass: Pass, m: *const Matrix, p: Params, 
             return if (v == 0) 1 else @floatFromInt(v);
         }
 
-        /// The footprint test. `crosses` gets crossesLava: the anchor, all four 2x2 cells, or a rectangle's cells
-        /// up to the first blocking one (only a flyer can stand its body over lava, so walkers skip it).
-        fn blocked(self: @This(), n: Cell, initial_cells: *const Bits, crosses: *bool) bool {
-            if (self.small) {
-                const el = at(self.m, n.x, n.y);
-                if (fly or self.p.made_of_fire) crosses.* = el == LAVA;
-                return blocksBody(fly, el, self.p.made_of_fire) and !initial_cells.has(key(n.x, n.y));
-            }
-            if (self.legacy) {
-                const cells = [4][2]i32{ .{ n.x, n.y }, .{ n.x - 1, n.y }, .{ n.x - 1, n.y - 1 }, .{ n.x, n.y - 1 } };
-                if (fly or self.p.made_of_fire) {
-                    for (cells) |c| {
-                        if (at(self.m, c[0], c[1]) == LAVA) crosses.* = true;
-                    }
-                }
-                for (cells) |c| {
-                    if (blocksBody(fly, at(self.m, c[0], c[1]), self.p.made_of_fire) and !initial_cells.has(key(c[0], c[1]))) return true;
-                }
-                return false;
-            }
-            for (0..self.n_off) |i| {
-                const fx = n.x - self.off_x[i];
-                const fy = n.y - self.off_y[i];
-                const el = at(self.m, fx, fy);
-                if ((fly or self.p.made_of_fire) and el == LAVA) crosses.* = true;
-                if (blocksBody(fly, el, self.p.made_of_fire) and !initial_cells.has(key(fx, fy))) return true;
-            }
-            return false;
-        }
-
         /// The diagonal "sneak" rule for walkers. Returns true when the diagonal is refused.
-        fn sneaks(self: @This(), cur: Cell, n: Cell) bool {
-            const mm = self.m;
+        inline fn sneaks(self: @This(), cur: Cell, n: Cell) bool {
             const xa = cur.x - 1;
             const ya = cur.y - 1;
             const xb = cur.x + 1;
             const yb = cur.y + 1;
             if (!self.small and !self.legacy) return self.shears(cur, n);
+            // Every cell read here lies on the board: the move's direction guards keep cur two cells (2x2) or one cell (1x1)
+            // from the edges it reads past.
+            const o = self;
             if (xa == n.x and ya == n.y) {
-                return if (self.small) at(mm, xa, cur.y) != 0 and at(mm, cur.x, ya) != 0 else at(mm, cur.x - 2, cur.y) != 0 or at(mm, cur.x, cur.y - 2) != 0;
+                return if (self.small) o.occupied(xa, cur.y) and o.occupied(cur.x, ya) else o.occupied(cur.x - 2, cur.y) or o.occupied(cur.x, cur.y - 2);
             } else if (xb == n.x and yb == n.y) {
-                return if (self.small) at(mm, xb, cur.y) != 0 and at(mm, cur.x, yb) != 0 else at(mm, xa, yb) != 0 or at(mm, xb, ya) != 0;
+                return if (self.small) o.occupied(xb, cur.y) and o.occupied(cur.x, yb) else o.occupied(xa, yb) or o.occupied(xb, ya);
             } else if (xa == n.x and yb == n.y) {
-                return if (self.small) at(mm, xa, cur.y) != 0 and at(mm, cur.x, yb) != 0 else at(mm, cur.x - 2, ya) != 0 or at(mm, cur.x, yb) != 0;
+                return if (self.small) o.occupied(xa, cur.y) and o.occupied(cur.x, yb) else o.occupied(cur.x - 2, ya) or o.occupied(cur.x, yb);
             } else if (xb == n.x and ya == n.y) {
-                return if (self.small) at(mm, xb, cur.y) != 0 and at(mm, cur.x, ya) != 0 else at(mm, xa, cur.y - 2) != 0 or at(mm, cur.x + 1, cur.y) != 0;
+                return if (self.small) o.occupied(xb, cur.y) and o.occupied(cur.x, ya) else o.occupied(xa, cur.y - 2) or o.occupied(cur.x + 1, cur.y);
             }
             return false;
         }
     };
-    const ctx = Ctx{ .m = m, .p = p, .w = w, .h = h, .small = small, .legacy = legacy, .off_x = &off_x, .off_y = &off_y, .n_off = n_off };
+    const ctx = Ctx{ .m = m, .p = p, .w = w, .h = h, .small = small, .legacy = legacy, .off_x = &off_x, .off_y = &off_y, .n_off = n_off, .nonzero = &nonzero, .threatened = &threatened };
 
     var qi: u16 = 0;
     while (qi < out.n) {
         const cur_index = qi;
         qi += 1;
         const cur = out.routes[cur_index].cell;
-        var nbrs: [8]Cell = undefined;
-        var nn: usize = 0;
-        const left = cur.x > w - 1;
-        const right = cur.x < st.GRID - 1;
-        const down = cur.y > h - 1;
-        const up = cur.y < st.GRID - 1;
-        const cand = [8]struct { bool, i32, i32 }{
-            .{ left, -1, 0 },           .{ up, 0, 1 },           .{ down, 0, -1 },           .{ right, 1, 0 },
-            .{ left and down, -1, -1 }, .{ left and up, -1, 1 }, .{ right and down, 1, -1 }, .{ right and up, 1, 1 },
-        };
-        for (cand) |c| {
-            if (!c[0]) continue;
-            const nx = cur.x + c[1];
-            const ny = cur.y + c[2];
-            if (!visited.has(key(nx, ny))) {
-                nbrs[nn] = .{ .x = nx, .y = ny };
-                nn += 1;
-            }
-        }
-        for (nbrs[0..nn]) |n| {
+        // The neighbours on the board, inside the anchor range and not yet visited, collected before any is walked.
+        var open = visited.open(cur);
+        while (open != 0) {
+            const d = @ctz(open);
+            open &= open - 1;
+            const n = Cell{ .x = cur.x + NEIGHBOUR_DX[d], .y = cur.y + NEIGHBOUR_DY[d] };
             const kn = key(n.x, n.y);
-            var crosses = false;
-            if (ctx.blocked(n, &initial, &crosses)) {
-                visited.put(kn);
-                continue;
-            }
+            // crossesLava: a lava cell under the footprint (a flyer's or a fire walker's; 0 otherwise).
+            const crosses = lava_anchors.has(kn);
             const diag = cur.x != n.x and cur.y != n.y;
             const parent = &out.routes[cur_index];
             const remaining = parent.remaining;
@@ -707,7 +777,7 @@ fn search(comptime fly: bool, comptime pass: Pass, m: *const Matrix, p: Params, 
             } else if (!small) {
                 for (1..n_off) |i| allowed.put(key(n.x - off_x[i], n.y - off_y[i]));
             }
-            visited.put(kn);
+            visited.put(n.x, n.y);
         }
     }
 

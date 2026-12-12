@@ -1807,6 +1807,32 @@ pairs of four shooter-army research fights it cut CPU by 12.4% (25.75 s and 22.5
 turns). It saved 2 to 3% on Lava meta drafts with few shooters and nothing with melee armies. 4,096 slots raised the hits
 to 96% without saving more.
 
+`hoc-sim rollout-bench <dir> [--reps N]` replays dumped bridge calls: each case is `NNNNN.state.json` (the export
+`HocEngine.load` received), `NNNNN.req.json` (the `rollouts` request, deadline 0) and `NNNNN.out.json` (the values it
+returned). It reports thread CPU per `hoc_rollouts` call, the values that differ bit for bit from the dump and a hash
+of the values. The 2026-12-12 corpus was the first 300 calls of the production closing-pick forecast's fast games (30
+informed-closer inputs; 4.5 million rollout turns).
+
+Data-oriented changes on 2026-12-12 cut that corpus from 38.55 to 31.77 ms per call on the 9800X3D (-17.6%, x86-64-v3
+as on the production hosts; alternated runs, each within 0.5%) and from 29.97 to 24.85 ms on the M4. Every run kept the
+same values. The steps, each measured against the one before:
+
+- `SpellListN` keeps a 128-bit mask of the ids it holds, so a lookup of an absent name is one bit test, the common case
+  in the stat refresh, the census and the aura reads (-2.3%). The lookups are `inline` so the test sees a constant bit,
+  and the scan stays out of line. Write `items` or `len` only through the list's methods (`truncate` after a rewrite in
+  place); safe builds assert the mask against the entries at every lookup.
+- `getMovePath` builds 256-bit board masks once per search with vector compares: blocked anchors, lava anchors,
+  occupied cells and threatened anchors. Blocked anchors start out visited, a footprint test is one bit, and an
+  unthreatened step costs exactly 1 without reading the aggression board (-2.3%). The visited table is one bit column
+  per board column inside an always-set frame, so a cell's open neighbours, in calculateMovePath's order, come from one
+  512-entry table indexed by its 3x3 window (-7.2%).
+- `doFindTarget`'s actual-path pass ranks depth first, so it stops a target's layers once they are deeper than the
+  best result so far (-5.3%), and it looks up the route before the landing test (-1.3%).
+- The v0.8 melee stand search (`lv5.decide`) skips stands near no enemy with one dilated mask (`util.NearMask`, -1.2%).
+
+Where the time goes now (9800X3D, sampled): `getMovePath` 17%, `adjustBaseStats` 10%, the melee target layers 6%,
+`refreshAuras` 5%, `lv5.decide` 5%; the stat refresh family is 23% inclusive and the v0.1 target search 17%.
+
 ## Not covered yet
 
 - the rest of batch 6b (Efreet, Black Dragon): every creature card and book spell
