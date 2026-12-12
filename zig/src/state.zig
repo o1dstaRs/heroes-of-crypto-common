@@ -1109,7 +1109,7 @@ pub const FireWall = struct {
 /// FightProperties.fireWalls: one entry per cell in Map insertion order (a re-cast resets laps and share in place).
 pub const MAX_FIRE = 64;
 
-pub const MAX_AURA_DEFS = 6;
+pub const MAX_AURA_DEFS = 8;
 /// Aura effects one unit emits: its own, plus the ones it stole (a Queen: Web and two stolen ones seen).
 pub const MAX_UNIT_AURAS = 4;
 
