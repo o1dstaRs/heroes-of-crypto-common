@@ -415,13 +415,10 @@ pub const Error = error{
     /// parts or template, the antithetic stream's key table).
     UnsupportedCapacity,
     /// Server mode reached a server-only path no oracle cohort has verified (State.server_unverified, server.zig): a
-    /// route, by kind (UNVERIFIED_ROUTE_WALK / _APPROACH / _PATHLESS), a 0-damage lap
-    /// (UNVERIFIED_ZERO_LAP), an obstacle strike (UNVERIFIED_OBSTACLE).
-    UnsupportedServerWalk,
+    /// strike's route, by kind (UNVERIFIED_ROUTE_APPROACH / _PATHLESS), or a 0-damage lap (UNVERIFIED_ZERO_LAP).
     UnsupportedServerApproach,
     UnsupportedServerPathless,
     UnsupportedServerZeroLap,
-    UnsupportedServerObstacle,
 };
 
 /// CLOCK_MONOTONIC in nanoseconds (the clock of every deadline the bridge takes).
@@ -870,11 +867,9 @@ fn rolloutBody(s: *State, req: *const Request, cand: *const Candidate, r: u32, c
     if (ctl.expired()) return null;
     if (s.overflow) return error.UnsupportedCapacity;
     if (s.server_unverified != 0) {
-        if (s.server_unverified & server.UNVERIFIED_ROUTE_WALK != 0) return error.UnsupportedServerWalk;
         if (s.server_unverified & server.UNVERIFIED_ROUTE_APPROACH != 0) return error.UnsupportedServerApproach;
         if (s.server_unverified & server.UNVERIFIED_ROUTE_PATHLESS != 0) return error.UnsupportedServerPathless;
-        if (s.server_unverified & server.UNVERIFIED_ZERO_LAP != 0) return error.UnsupportedServerZeroLap;
-        return error.UnsupportedServerObstacle;
+        return error.UnsupportedServerZeroLap;
     }
     return leafValueOf(req.leaf, s, acting, sim.finished, sim.winner, req.exact_terminal);
 }

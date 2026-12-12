@@ -2604,54 +2604,6 @@ pub fn applyDistanceMorale(s: *State, ui: u8, from: [2]f64, to: [2]f64) void {
     }
 }
 
-/// What moveUnit reads off a walk's route: whether it is legal (the travelled cells within the step budget, each one step
-/// from the last inside the grid, no ground crossing of "B"), its length (setMovedRouteCellsThisTurn), the travelled
-/// count (Crusade).
-const WalkFacts = struct { legal: bool, len: usize, travelled: usize };
-
-fn walkFacts(s: *const State, u: *const Unit, route: []const Cell, anchor: Cell) WalkFacts {
-    const travelled = server.travelledOf(route, anchor);
-    var legal = travelled.len != 0 and @as(f64, @floatFromInt(travelled.len)) <= maxCellsForStepBudget(s, u);
-    var prev = anchor;
-    if (legal) for (travelled) |c| {
-        const dx = @abs(c.x - prev.x);
-        const dy = @abs(c.y - prev.y);
-        if (!cellWithinGrid(c) or (dx == 0 and dy == 0) or dx > 1 or dy > 1) {
-            legal = false;
-            break;
-        }
-        prev = c;
-    };
-    if (legal and groundRouteCrossesObstacle(s, u, route)) legal = false;
-    return .{ .legal = legal, .len = route.len, .travelled = travelled.len };
-}
-
-/// Server mode: whether the server's route decides the move differently from the action's path. Two refused routes
-/// decide nothing. For legal moves, Crusade reads the travelled count. Fire Wall burns read the ordered cells entered.
-/// Rapid Charge reads the served route's length (moved_route_cells). A different lava flag is not a difference: the move
-/// plays the served route's own (route_lava = r.has_lava, as the server's knownMoveRoute does), which Made of Fire and
-/// Lava Striders read (artifacts.lavaRoute). Server-path shadow, 12/2026: 3,780 banks, 0 mismatched; keeping the
-/// action's flag instead mismatches.
-fn walkDiffers(s: *const State, ui: u8, route: []const Cell, path: []const Cell, anchor: Cell, target: []const Cell) bool {
-    const u = &s.units[ui];
-    const a = walkFacts(s, u, route, anchor);
-    const b = walkFacts(s, u, path, anchor);
-    if (!a.legal and !b.legal) return false;
-    if (a.legal != b.legal) return true;
-    if (a.travelled != b.travelled and u.ability(.crusade) != null) return true;
-    if (s.fight.n_fire == 0) return false;
-    const start = unitCells(u);
-    var actual: Swept = .{};
-    var proposed: Swept = .{};
-    burningCellsEntered(s, ui, start.slice(), server.travelledOf(route, anchor), target, false, &actual);
-    burningCellsEntered(s, ui, start.slice(), server.travelledOf(path, anchor), target, false, &proposed);
-    if (actual.len != proposed.len) return true;
-    for (actual.slice(), proposed.slice()) |x, y| {
-        if (x.x != y.x or x.y != y.y) return true;
-    }
-    return false;
-}
-
 fn moveUnit(s: *State, ui: u8, path: []const Cell, target_cells: []const Cell, events: *Events) Reject!void {
     try validateTurnAction(s, ui);
     const u = &s.units[ui];
@@ -2675,11 +2627,9 @@ fn moveUnit(s: *State, ui: u8, path: []const Cell, target_cells: []const Cell, e
             .runmatch => {},
             .rejected => return error.Rejected,
             .route => |r| {
-                // A different length is not a difference: moved_route_cells takes the served route's, as the server's
-                // setMovedRouteCellsThisTurn does, and a stationary Rapid Charge strike this turn reads that.
-                if (!server.sameRoute(r.cells, path, anchor) and walkDiffers(s, ui, r.cells, path, anchor, target_cells)) {
-                    s.server_unverified |= server.UNVERIFIED_ROUTE_WALK;
-                }
+                // The move walks the served route, as the server's does: its legality, its length (moved_route_cells,
+                // read by a stationary Rapid Charge strike this turn), the travelled count (Crusade), the lava flag and
+                // the ordered Fire Wall cells it enters are the route's.
                 route = r.cells;
                 route_lava = r.has_lava;
             },
@@ -3902,49 +3852,4 @@ pub fn apply(s: *State, action: rec.Action, events: *Events) bool {
         }
     }
     return ok;
-}
-
-test "server move guard compares the ordered Fire Wall entries" {
-    var s: State = undefined;
-    s.fight = .{};
-    s.grid.terrain = .{};
-    s.grid.board = .{.{st.EMPTY} ** st.GRID} ** st.GRID;
-    s.artifacts = false;
-    s.fire_walkers = false;
-    s.action_lava = false;
-
-    const anchor: Cell = .{ .x = 5, .y = 5 };
-    const position = positionForCell(5, 5);
-    const unit = &s.units[0];
-    unit.fw = 1;
-    unit.fh = 1;
-    unit.movement_type = st.Movement.WALK;
-    unit.pos_x = position[0];
-    unit.pos_y = position[1];
-    unit.steps = 8;
-    unit.steps_mod = 0;
-    unit.ability_mask = 0;
-
-    const target = [_]Cell{.{ .x = 8, .y = 5 }};
-    const east_first = [_]Cell{
-        anchor,              .{ .x = 6, .y = 5 }, .{ .x = 6, .y = 6 },
-        .{ .x = 7, .y = 6 }, target[0],
-    };
-    const north_first = [_]Cell{
-        anchor,              .{ .x = 5, .y = 6 }, .{ .x = 6, .y = 6 },
-        .{ .x = 6, .y = 5 }, .{ .x = 7, .y = 5 }, target[0],
-    };
-
-    s.fight.n_fire = 1;
-    s.fight.fire_cells[8] = 1 << 5;
-    try std.testing.expect(!walkDiffers(&s, 0, &east_first, &north_first, anchor, &target));
-
-    s.fight.fire_cells[8] = 0;
-    s.fight.fire_cells[5] = 1 << 6;
-    try std.testing.expect(walkDiffers(&s, 0, &east_first, &north_first, anchor, &target));
-
-    s.fight.n_fire = 2;
-    s.fight.fire_cells[5] = 0;
-    s.fight.fire_cells[6] = (1 << 5) | (1 << 6);
-    try std.testing.expect(walkDiffers(&s, 0, &east_first, &north_first, anchor, &target));
 }

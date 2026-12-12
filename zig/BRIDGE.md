@@ -305,16 +305,16 @@ exact doubles.
   `state_export.ts` reads the holder's `snapshot().damageDealtLaps` when it has one (runMatch's has none). The
   server-only paths no oracle cohort has shown deciding a value (a broken build matched every traced step and bank) are
   refused only where they decide something runMatch's path would not (State.server_unverified, `server.zig`), so that
-  bank stays in TypeScript. "Unsupported rollout: server mode reached a route ..." covers a move whose canonical route
-  changes the walk's legality, the travelled count with Crusade, the lava flag or the ordered Fire Wall cells it enters.
-  It also covers a length difference that a Rapid Charge strike reads, a path-bearing strike with a different approach,
-  or a path-less approach the full map accepts. "... a lap ..." covers an unmarked zero-damage lap that changes a
-  narrowing's layers or the lava's drying. "... an obstacle strike ..." covers a different or unreachable approach.
-  The refresh at moves and melee approaches, a stationary strike's one-cell charge and a moving strike
+  bank stays in TypeScript. "Unsupported rollout: server mode reached an unverified route ..." covers a path-bearing
+  strike with a different approach (a length difference that a Rapid Charge strike reads included) or a path-less
+  approach the full map accepts. "... a lap ..." covers an unmarked zero-damage lap that changes a narrowing's layers or
+  the lava's drying. The refresh at moves and melee approaches, a stationary strike's one-cell charge and a moving strike
   the refreshed map cannot reach (refused) decide values in the cohorts or the bot seats' banks and match there; at obstacle strikes the provider's calls match the server's call for call
   (`rollout-trace` prints them as `kp` per step from `server.kp_log`, the oracle logs its provider the same way), the
-  refresh changing stats there included. These are served. A cohort that shows a flagged path deciding a value (with Zig
-  agreeing) lifts its flag.
+  refresh changing stats there included. A move's served route (its legality, the travelled count with Crusade, the
+  ordered Fire Wall cells it enters) and an obstacle strike's served approach (an unreachable one refused) decide values
+  in the informed closer's game sets and match there (December 2026). These are served. A cohort that shows a flagged
+  path deciding a value (with Zig agreeing) lifts its flag.
 
 The v0.8 policy reads a per-battle table besides the State (`v08/util.zig` `battle`: each slot's creature, its id rank
 for the TypeScript id tie-breaks, and the army profile). It is a thread-local, so `hoc_rollouts` builds it on the

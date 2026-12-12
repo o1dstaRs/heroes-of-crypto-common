@@ -886,7 +886,7 @@ fn applyStrikeMoveModifiers(s: *State, ui: u8, path: []const Cell, has_lava: boo
 /// the lava flag, or with burning cells any cell.
 fn approachDiffers(s: *const State, ai: u8, am: server.Approach, path: []const Cell) bool {
     if (path.len == 0) return false; // path-less: server.approach flags the approach the full map accepts
-    const r = am.route orelse return false; // unreached: flagged where the missing route refuses the strike (noRoute)
+    const r = am.route orelse return false; // unreached: the strike is refused (noRoute), as on the server
     const u = &s.units[ai];
     const base = engine.baseCell(u);
     if ((s.artifacts or s.fire_walkers) and am.has_lava != s.action_lava) return true;
@@ -3174,12 +3174,6 @@ fn obstacleEcho(s: *State, ai: u8, tx: f64, ty: f64) void {
 /// melee branch: the walk in (or a strike in place), the hit, Skewer Strike's pierce, Double Punch's second hit,
 /// then Hydra's Lightning Spin around the strike anchor. No miss or damage roll on the stone itself. Returns
 /// `completed`; kills from the pierce and the spin go to `died`. `from` is null for a shot without attackFrom.
-/// noRoute's obstacle twin (server.UNVERIFIED_OBSTACLE): the strike is refused (false).
-fn unreachedObstacle(s: *State, am: server.Approach) bool {
-    if (am.unreached) s.server_unverified |= server.UNVERIFIED_OBSTACLE;
-    return false;
-}
-
 fn handleObstacleAttack(s: *State, ai: u8, tx: f64, ty: f64, from_opt: ?Cell, am: server.Approach, died: *Died, burned: *bool) bool {
     const att = &s.units[ai];
     const target = engine.cellForPosition(tx, ty);
@@ -3221,7 +3215,7 @@ fn handleObstacleAttack(s: *State, ai: u8, tx: f64, ty: f64, from_opt: ?Cell, am
     const start_cells = engine.unitCells(att);
     if (engine.isSmall(att)) {
         if (!engine.cellsFreeFor(s, ai, from_cells.slice())) return false;
-        if (!(stationary or has_route)) return unreachedObstacle(s, am);
+        if (!(stationary or has_route)) return false; // noRoute: the refreshed map cannot reach it
         const pos = engine.positionForCell(@floatFromInt(from.x), @floatFromInt(from.y));
         if (!stationary) {
             if (!applyStrikeMoveModifiers(s, ai, route, am.has_lava)) return false;
@@ -3238,7 +3232,7 @@ fn handleObstacleAttack(s: *State, ai: u8, tx: f64, ty: f64, from_opt: ?Cell, am
         };
         const cells = engine.cellsForPosition(pos[0], pos[1], att.fw, att.fh);
         if (!engine.cellsFreeFor(s, ai, cells.slice())) return false;
-        if (!(stationary or has_route)) return unreachedObstacle(s, am);
+        if (!(stationary or has_route)) return false; // noRoute: the refreshed map cannot reach it
         if (!stationary) {
             if (!applyStrikeMoveModifiers(s, ai, route, am.has_lava)) return false;
             if (!engine.occupyCells(s, ai, cells.slice())) return false;
@@ -3318,10 +3312,9 @@ pub fn obstacleAttackAt(s: *State, ai: u8, tx: f64, ty: f64, from: ?Cell, path: 
     var am = server.Approach.fromPath(path, s.action_lava);
     if (from) |f| {
         if (s.engine_mode == .server) {
-            // The provider's call and refresh here match the server call for call (server.kp_log); an approach that
-            // differs from runMatch's is still unverified (server.UNVERIFIED_OBSTACLE).
+            // The provider's call and refresh here match the server call for call (server.kp_log), and the strike takes
+            // the server's approach.
             am = server.approach(s, f, path, s.action_lava, &route_buf);
-            if (approachDiffers(s, ai, am, path)) s.server_unverified |= server.UNVERIFIED_OBSTACLE;
         }
         const base = engine.baseCell(att);
         const approaching = !can_land_range and !(base.x == f.x and base.y == f.y);
