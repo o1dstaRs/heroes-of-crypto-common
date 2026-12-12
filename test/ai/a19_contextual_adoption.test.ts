@@ -9,6 +9,7 @@ import * as formation from "../../src/ai/setup/a19_ranged_formation";
 import * as setup from "../../src/ai/setup/a19_ranged_setup";
 import { parseDraftGenome } from "../../src/ai/setup/draft_ship";
 import { createPlacementSetupDecisionContext } from "../../src/ai/setup/setup_strategy";
+import { getFootprintCellsForAnchor } from "../../src/grid/grid_math";
 import { lockedContextualDraftResearchModels } from "../../src/simulation/contextual_draft_checkpoint";
 import { contextualDraftFeatures, predictContextualDraft } from "../../src/simulation/contextual_draft_research";
 import { lockedLearnedRangedSetupModel } from "../../src/simulation/learned_ranged_setup_checkpoint";
@@ -151,6 +152,72 @@ test("free formation preserves frozen geometry, footprints, both seats and aura 
         }
         expect(original.get("wide")).toEqual({ x, y: 1 });
     }
+});
+
+test("free formation sweep matches the frozen research sweep on random boards", () => {
+    let state = 20261212;
+    const random = (): number => {
+        state = (state + 0x6d2b79f5) | 0;
+        let t = Math.imul(state ^ (state >>> 15), 1 | state);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = <T>(items: readonly T[]): T => items[Math.floor(random() * items.length)];
+    // Range Null Field (37), area damage (9, 29, 39, 49, 55, 57) and creatures that threaten neither.
+    const enemyPool = [37, 9, 29, 39, 49, 55, 57, 4, 23, 53, 6, 15];
+    let threatened = 0,
+        moved = 0,
+        linked = 0;
+    for (let trial = 0; trial < 400; trial++) {
+        const team = pick([1, 2] as const);
+        const sideAxis = random() < 0.7;
+        const lanes = 3 + Math.floor(random() * 3);
+        const legal = new Set<number>();
+        for (let lane = 0; lane < lanes; lane++)
+            for (let along = 0; along < 16; along++) {
+                if (random() < 0.12) continue;
+                const across = team === 1 ? lane : 15 - lane;
+                legal.add(sideAxis ? across * 16 + along : along * 16 + across);
+            }
+        const keys = [...legal];
+        const occupied = new Set<number>();
+        const bodies: formation.IRangedCounterBody[] = [];
+        const incumbent = new Map<string, { x: number; y: number }>();
+        const count = 2 + Math.floor(random() * 6);
+        for (let index = 0; index < count; index++) {
+            const size = random() < 0.25 ? 2 : 1;
+            for (let attempt = 0; attempt < 60; attempt++) {
+                const key = pick(keys);
+                const anchor = { x: key >> 4, y: key & 15 };
+                const cells = getFootprintCellsForAnchor(anchor, size, size).map((cell) => cell.x * 16 + cell.y);
+                if (!cells.every((cell) => legal.has(cell) && !occupied.has(cell))) continue;
+                for (const cell of cells) occupied.add(cell);
+                bodies.push({
+                    id: `body-${index}`,
+                    width: size,
+                    height: size,
+                    ranged: random() < 0.55,
+                    caster: random() < 0.25,
+                    value: pick([0.2, 0.5, 1, 1, 1.5, Math.round(random() * 150) / 100]),
+                    buffRanges: random() < 0.35 ? [pick([1, 2, 3, Infinity])] : [],
+                });
+                incumbent.set(`body-${index}`, anchor);
+                break;
+            }
+        }
+        const enemyIds = enemyPool.filter(() => random() < 0.25);
+        const context = { legal, team, sideAxis, enemyIds };
+        const expected = oldFormation.spreadRangedCounterFormation(bodies, incumbent, context);
+        expect([...formation.spreadRangedCounterFormation(bodies, incumbent, context)]).toEqual([...expected]);
+        const threats = formation.rangedCounterThreats(enemyIds);
+        if (threats.area || threats.nullField) threatened++;
+        if (bodies.some((body) => body.buffRanges.length)) linked++;
+        if ([...expected].some(([id, cell]) => cell.x !== incumbent.get(id)!.x || cell.y !== incumbent.get(id)!.y))
+            moved++;
+    }
+    expect(threatened).toBeGreaterThan(250);
+    expect(linked).toBeGreaterThan(150);
+    expect(moved).toBeGreaterThan(150);
 });
 
 test("public variants are frozen and the serving graph cannot load research workers or filesystem checkpoint loaders", () => {
