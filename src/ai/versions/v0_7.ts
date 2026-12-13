@@ -251,6 +251,26 @@ export class StrategyV0_7 extends StrategyV0_6 {
     public getArmyProfile(holder: object, team: number): Readonly<IV07ArmyProfile> | undefined {
         return this.armyProfile(holder, team);
     }
+    /**
+     * Re-prime `team`'s army profile on `holder` from a saved one. A session rebuilt from a restart save, or a search
+     * worker's replica of a live fight, never replays placement, so it carries the profile placement primed instead.
+     * A profile this instance already primed for the team stays.
+     */
+    public restoreArmyProfile(holder: object, team: number, profile: Readonly<IV07ArmyProfile>): void {
+        let byTeam = this.armyProfiles.get(holder);
+        if (!byTeam) {
+            byTeam = new Map();
+            this.armyProfiles.set(holder, byTeam);
+        }
+        if (!byTeam.has(team)) {
+            byTeam.set(team, {
+                auraSaturated: profile.auraSaturated,
+                denseMeleeMagic: profile.denseMeleeMagic,
+                meleeMagicAnchor: profile.meleeMagicAnchor,
+                initialRanged: profile.initialRanged,
+            });
+        }
+    }
     /** v0.6's learned fight policy is out-of-distribution when every stack emits an aura. */
     public override decideTurn(unit: Unit, context: IDecisionContext): GameAction[] {
         const profile = this.armyProfile(context.unitsHolder, unit.getTeam());
@@ -351,6 +371,19 @@ export class StrategyV0_7 extends StrategyV0_6 {
             teamWaitOverride !== undefined ? teamWaitOverride : v07BakedWaitWeights(),
         );
     }
+}
+
+/**
+ * The StrategyV0_7 (or subclass, such as StrategyV0_8) whose army profiles `strategy` decides with, reached through
+ * layers that keep their inner strategy as `base` (the A19 placement composition). Undefined for a strategy without one.
+ */
+export function armyProfileOwner(strategy: unknown): StrategyV0_7 | undefined {
+    let current = strategy;
+    for (let hop = 0; hop < 8 && current; hop += 1) {
+        if (current instanceof StrategyV0_7) return current;
+        current = (current as { base?: unknown }).base;
+    }
+    return undefined;
 }
 
 export const STRATEGY_V0_7: IAIStrategy = new StrategyV0_7();

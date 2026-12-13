@@ -19,7 +19,9 @@ import {
     type IAIStrategy,
     type IDecisionContext,
 } from "../../src/ai";
+import { createV08A19Strategy } from "../../src/ai/versions/v0_8_a19_profile";
 import {
+    armyProfileOwner,
     isAuraSaturatedArmy,
     isDenseMeleeMagicArmy,
     isMeleeMagicAnchorArmy,
@@ -684,5 +686,59 @@ describe("v0.7 strategy — baked wait scorer", () => {
         process.env.V07_WAIT_WEIGHTS = JSON.stringify({ b: 1_000, w: zeroWeights() });
         expect(getAIStrategy("v0.6").decideTurn(actor, context)).toEqual(plain);
         expect(plain.some((action) => action.type === "wait_turn")).toBe(false);
+    });
+});
+
+describe("v0.7 army profile restore", () => {
+    const meleeMage = { attackType: PBTypes.AttackVals.MELEE_MAGIC, spells: ["System:Wind Flow"] };
+
+    it("re-primes a fresh instance, which then decides like the one placement primed", () => {
+        const { actor, context, incumbent } = buildBoard(10, meleeMage);
+        process.env.V07_WAIT_WEIGHTS = JSON.stringify({ b: 1_000, w: zeroWeights() });
+        process.env.V07_DENSE_MM_SALVAGE_ISOLATION = "1";
+        const placed = new TestStrategyV0_7();
+        primeArmyProfile(placed, context);
+        const profile = placed.getArmyProfile(context.unitsHolder, LEFT);
+        expect(profile).toBeDefined();
+
+        const restored = new TestStrategyV0_7();
+        // Without a profile the scorer keeps the incumbent, as for a late takeover.
+        expect(restored.finalizeForTest(actor, context, incumbent)).toBe(incumbent);
+        restored.restoreArmyProfile(context.unitsHolder, LEFT, profile!);
+
+        expect(restored.getArmyProfile(context.unitsHolder, LEFT)).toEqual(profile!);
+        expect(restored.getArmyProfile(context.unitsHolder, RIGHT)).toBeUndefined();
+        expect(restored.finalizeForTest(actor, context, incumbent)).toEqual([
+            { type: "wait_turn", unitId: actor.getId() },
+        ]);
+        expect(restored.finalizeForTest(actor, context, incumbent)).toEqual(
+            placed.finalizeForTest(actor, context, incumbent),
+        );
+    });
+
+    it("keeps the profile placement already primed", () => {
+        const { context } = buildBoard(10, meleeMage);
+        const strategy = new StrategyV0_7();
+        primeArmyProfile(strategy, context);
+        const primed = { ...strategy.getArmyProfile(context.unitsHolder, LEFT)! };
+        strategy.restoreArmyProfile(context.unitsHolder, LEFT, {
+            auraSaturated: !primed.auraSaturated,
+            denseMeleeMagic: !primed.denseMeleeMagic,
+            meleeMagicAnchor: !primed.meleeMagicAnchor,
+            initialRanged: primed.initialRanged + 3,
+        });
+
+        expect(strategy.getArmyProfile(context.unitsHolder, LEFT)).toEqual(primed);
+    });
+
+    it("finds the profile owner under the A19 placement layers", () => {
+        const a19 = createV08A19Strategy();
+        const owner = armyProfileOwner(a19);
+
+        expect(owner).toBeInstanceOf(StrategyV0_7);
+        expect(owner?.version).toBe("v0.8");
+        expect(armyProfileOwner(new StrategyV0_7())).toBeInstanceOf(StrategyV0_7);
+        expect(armyProfileOwner(getAIStrategy("v0.1"))).toBeUndefined();
+        expect(armyProfileOwner(undefined)).toBeUndefined();
     });
 });
