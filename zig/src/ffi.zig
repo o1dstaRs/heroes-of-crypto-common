@@ -29,7 +29,7 @@ pub const ABI_VERSION: u32 = 3;
 /// policy and this port are only the same when they come from one revision.
 pub const COMMON_SHA: []const u8 = build_options.common_sha;
 
-const alloc = std.heap.smp_allocator;
+const alloc = if (builtin.cpu.arch.isWasm()) std.heap.wasm_allocator else std.heap.smp_allocator;
 
 pub const Engine = struct {
     err: [512]u8 = undefined,
@@ -110,6 +110,21 @@ export fn hoc_abi_version() u32 {
 }
 
 /// CLOCK_MONOTONIC nanoseconds: the clock of hoc_rollouts' deadline.
+/// A host buffer's alignment: any f64 or u64 out-parameter written into it is naturally aligned.
+const host_buffer_alignment = std.mem.Alignment.@"16";
+
+/// A buffer in the library's memory, for a host that cannot pass its own (WebAssembly): `len` bytes, or null.
+export fn hoc_alloc(len: usize) ?[*]u8 {
+    const buf = alloc.alignedAlloc(u8, host_buffer_alignment, @max(len, 1)) catch return null;
+    return buf.ptr;
+}
+
+/// Frees a hoc_alloc buffer of the same `len`.
+export fn hoc_dealloc(ptr: ?[*]u8, len: usize) void {
+    const p: [*]align(16) u8 = @alignCast(ptr orelse return);
+    alloc.free(p[0..@max(len, 1)]);
+}
+
 export fn hoc_now_ns() u64 {
     return rollout.nowNs();
 }

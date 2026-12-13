@@ -38,6 +38,23 @@ pub fn build(b: *std.Build) void {
     const lib = b.addLibrary(.{ .linkage = .dynamic, .name = "hocsim", .root_module = lib_mod });
     b.step("lib", "Build the bridge's shared library (zig-out/lib/libhocsim)").dependOn(&b.addInstallArtifact(lib, .{}).step);
 
+    // The browser's module (zig/BRIDGE.md, "WebAssembly"): the same C ABI as the shared library, as a wasm32-wasi
+    // reactor with every hoc_* export. `zig build wasm -Drelease=true` writes zig-out/bin/hocsim.wasm.
+    const wasm_mod = b.createModule(.{
+        .root_source_file = b.path("src/ffi.zig"),
+        // Zig's baseline WebAssembly CPU (lime1): what every current browser runs. SIMD measured no faster (2026-12-13).
+        .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi }),
+        .optimize = optimize,
+        .link_libc = true,
+        .strip = true,
+    });
+    wasm_mod.addOptions("build_options", options);
+    const wasm = b.addExecutable(.{ .name = "hocsim", .root_module = wasm_mod });
+    wasm.entry = .disabled;
+    wasm.rdynamic = true;
+    wasm.wasi_exec_model = .reactor;
+    b.step("wasm", "Build the browser's WebAssembly module (zig-out/bin/hocsim.wasm)").dependOn(&b.addInstallArtifact(wasm, .{}).step);
+
     const test_mod = b.createModule(.{
         .root_source_file = b.path("src/tests.zig"),
         .target = target,

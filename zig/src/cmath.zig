@@ -24,8 +24,12 @@ fn bind() void {
     glibc_exp = @ptrCast(@alignCast(sym));
 }
 
-/// Math.exp: glibc's on Linux, libSystem's on macOS.
+/// In WebAssembly the host's own Math.exp: a browser's TypeScript search calls that one, so ties break the same way.
+extern "env" fn hoc_host_exp(x: f64) f64;
+
+/// Math.exp: glibc's on Linux, libSystem's on macOS, the host's in WebAssembly.
 pub inline fn cExp(x: f64) f64 {
+    if (comptime builtin.cpu.arch.isWasm()) return hoc_host_exp(x);
     if (comptime builtin.os.tag == .linux) {
         bind_once.call();
         if (glibc_exp) |f| return f(x);

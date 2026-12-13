@@ -11,6 +11,8 @@ search rollouts on it. It is one-way: Zig never writes a battle back into TypeSc
 | State digest as JSON | `src/digest.zig` (the columns of `parity/digest.ts`) |
 | C ABI and shared library | `src/ffi.zig`, `zig build lib` |
 | bun:ffi binding, fail-safe loading and self-test | `ffi/bridge.ts` (`HocEngine`, `HocState`, `loadHocEngine`, `runHocSelfTest`) |
+| The binding without a loader (wrappers, types, self-test) | `ffi/bridge_core.ts` (re-exported by `ffi/bridge.ts`) |
+| WebAssembly module and its binding, for a browser | `zig build wasm`, `ffi/wasm_bridge.ts` (`instantiateHocWasm`, `hocWasmEngine`) |
 | What the library accepts, as data | `src/scope.zig` (`hoc_scope_manifest`), the TypeScript pre-check `ffi/precheck.ts` |
 | Self-test fixture (a root, two banks, TypeScript's records) | `src/selftest/` |
 | Smoke test (export, load, play, compare, overheads) | `ffi/smoke.ts` |
@@ -181,6 +183,8 @@ const char* hoc_build_info(void);                           // JSON, static: abi
 const char* hoc_scope_manifest(const uint8_t* policy, size_t len);  // JSON, static; null for an unknown policy
 double   hoc_exp(double x);                                 // libc exp, the learned leaves' sigmoid
 int32_t  hoc_self_test(Engine*);                            // 1 pass, 0 fail (see error), -1 no engine
+uint8_t* hoc_alloc(size_t len);                             // a 16-byte-aligned buffer in the library's memory
+void     hoc_dealloc(uint8_t* ptr, size_t len);             // frees a hoc_alloc buffer of the same len
 
 struct PlayResult   { int32_t end, winner, lap; uint32_t steps, decisions, rng; };  // 24 bytes
 struct RolloutStats { uint64_t turns; uint32_t written; int32_t stop;
@@ -493,12 +497,46 @@ result): a deploy runs it on the host with `bun -e` before pointing `HOC_SIM_LIB
 ### Deploying the binding with the package
 
 The server installs common from a git pin, and the package ships only what `package.json` `files` names: `dist`,
-`src`, and of `zig/` exactly `zig/ffi/bridge.ts`, `zig/ffi/precheck.ts` and `zig/parity/state_export.ts` (the binding,
-the pre-check, and the exporter they need; each imports only from `../../src`, which ships). They stay under `zig/`:
+`src`, and of `zig/` exactly `zig/ffi/bridge.ts`, `zig/ffi/bridge_core.ts`, `zig/ffi/wasm_bridge.ts`,
+`zig/ffi/precheck.ts`, `zig/parity/state_export.ts` and `zig/parity/digest.ts` (the bindings, the pre-check, and the
+exporter and digest they need; each imports only from `../../src` or from each other). They stay under `zig/`:
 `bridge.ts` imports `bun:ffi`, which `tsc` and the client bundle must never see, so they are not moved into `src/`. The
 library itself is not in the package: build it for the host (`-Dcommon-sha` of the pinned commit, above), copy it
 beside the server, point `HOC_SIM_LIB` at it and run `runHocSelfTest` there. `npm pack --dry-run --ignore-scripts`
-lists the three files and nothing else from `zig/`; a new file the binding imports from `zig/` must join `files`.
+lists these files and nothing else from `zig/`; a new file a binding imports from `zig/` must join `files`.
+
+## WebAssembly (browsers)
+
+`zig build wasm -Drelease=true` builds the same C ABI as `zig-out/bin/hocsim.wasm`: a wasm32-wasi reactor (no `_start`,
+every `hoc_*` export, debug info stripped; 1.6 MB, 0.45 MB gzipped), on Zig's baseline WebAssembly CPU. Add
+`-Dcommon-sha=$(git rev-parse HEAD)` as for a release library. `ffi/wasm_bridge.ts` binds `ffi/bridge_core.ts`'s
+`HocEngine` and `HocState` to it, so a browser runs the server's engine, rollouts and self-test:
+
+```ts
+const lib = await instantiateHocWasm(fetch(wasmUrl));        // or bytes, or a compiled WebAssembly.Module
+const engine = hocWasmEngine(lib, { commonSha });            // null (logged) on another commit or a failed self-test
+installNativeRolloutBackend(engine, { bridge, nowNs: () => engine.nowNs(), compileHocPrecheck, exportBattleState, battleDigest });
+```
+
+`installNativeRolloutBackend` (src/simulation/native_rollouts.ts) is the browser's counterpart of Bun's lazy loader:
+from then on every search root that Bun would run native runs in the module. What differs from the shared library:
+
+- **`exp` is the host's.** The module imports `env.hoc_host_exp`, and the binding passes the page's own `Math.exp`. The
+  TypeScript search beside it calls that same function, so the learned leaves break ties exactly as TypeScript does in
+  that browser (the self-test's exp table compares the two). `src/cmath.zig` takes the import only on wasm targets.
+- **Buffers are copied.** A module cannot read the page's memory: each call copies its byte buffers into the module
+  (`hoc_alloc`, 16-byte aligned) and copies the out-buffers back. A rollout call's copies are a few kilobytes.
+- **WASI is a shim.** The clock (`clock_time_get`) is `performance.now()`, the clock of `HocEngine.nowNs()` and so of
+  rollouts' deadlines; stdout and stderr writes (a Zig panic's message) go to `console.error`; every other WASI call
+  answers ENOSYS. A panic traps (`RuntimeError: unreachable`), which the search treats as an unexpected native error
+  and turns native rollouts off for the page (`disableNativeRollouts`), as it does in Bun.
+- **One thread.** A Web Worker owns its instance; the module has no threads of its own.
+
+Measured on 2026-12-13 (M4 Max, the self-test fixture's two banks, 20 repeats): the module plays 80-81 rollout turns
+per ms under JavaScriptCore (Bun, Safari and the Mac app's web view) and 79 under V8 (Node, Chrome), against 104-108
+for the native library: 75-78% of native. Its values, per-pair records, v0.1 play-out and digest are identical to the
+native library's, and it passes the self-test bit for bit under both engines. SIMD (`simd128`) measured no faster, so
+the module needs none. `bun zig/ffi/wasm_smoke.ts [hocsim.wasm]` repeats the comparison (exit 1 on any difference).
 
 ## How it is checked
 

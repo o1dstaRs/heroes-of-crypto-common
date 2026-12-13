@@ -16,7 +16,9 @@
         "dist",
         "src",
         "zig/ffi/bridge.ts",
+        "zig/ffi/bridge_core.ts",
         "zig/ffi/precheck.ts",
+        "zig/ffi/wasm_bridge.ts",
         "zig/parity/digest.ts",
         "zig/parity/state_export.ts"
     ],

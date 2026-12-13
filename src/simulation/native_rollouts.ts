@@ -216,7 +216,7 @@ export interface INativePairFlags {
     readonly skippedTail: number;
 }
 
-interface INativePrecheck {
+export interface INativePrecheck {
     refusal(context: { unitsHolder: unknown; grid: unknown; fightProperties: unknown }): string | null;
 }
 
@@ -257,7 +257,7 @@ export interface INativeRolloutBackend {
     readonly switchesRead?: ReadonlySet<string>;
 }
 
-interface IBridgeModule {
+export interface IBridgeModule {
     loadHocEngine(options: { commonSha?: string; log?: (message: string) => void }): INativeEngine | null;
     hocNowNs(): bigint;
     HocError: abstract new (...args: never[]) => Error;
@@ -326,15 +326,56 @@ function loadNativeRolloutBackend(load: (specifier: string) => unknown): INative
         );
         return null;
     }
-    const { compileHocPrecheck } = load("../../zig/ffi/precheck.ts") as {
-        compileHocPrecheck(manifest: unknown): INativePrecheck;
-    };
-    const { exportBattleState } = load("../../zig/parity/state_export.ts") as {
-        exportBattleState(battle: INativeExportBattle, harness: INativeExportHarness): unknown;
-    };
-    const { battleDigest } = load("../../zig/parity/digest.ts") as {
-        battleDigest(battle: INativeExportBattle, options: Record<string, boolean>): { fight: unknown };
-    };
+    return nativeRolloutBackendFor(engine, {
+        bridge,
+        nowNs: () => bridge.hocNowNs(),
+        ...(load("../../zig/ffi/precheck.ts") as Pick<INativeRolloutModules, "compileHocPrecheck">),
+        ...(load("../../zig/parity/state_export.ts") as Pick<INativeRolloutModules, "exportBattleState">),
+        ...(load("../../zig/parity/digest.ts") as Pick<INativeRolloutModules, "battleDigest">),
+    });
+}
+
+/**
+ * What a backend needs besides its engine. Bun's loader reads them through import.meta.require (this file never imports
+ * zig/ statically); a browser imports them and hands them over with installNativeRolloutBackend.
+ */
+export interface INativeRolloutModules {
+    readonly bridge: Pick<
+        IBridgeModule,
+        | "HocError"
+        | "HOC_PAIR_PLAYED"
+        | "HOC_PAIR_SKIPPED_ILLEGAL"
+        | "HOC_PAIR_ABORTED"
+        | "HOC_PAIR_NOT_REACHED"
+        | "HOC_PAIR_SKIPPED_TAIL"
+    >;
+    /** the engine's clock (rollouts' deadlineNs) */
+    nowNs(): bigint;
+    compileHocPrecheck(manifest: unknown): INativePrecheck;
+    exportBattleState(battle: INativeExportBattle, harness: INativeExportHarness): unknown;
+    battleDigest(battle: INativeExportBattle, options: Record<string, boolean>): { fight: unknown };
+}
+
+/**
+ * Installs a backend on an engine this process loaded itself: the browser's WebAssembly module (zig/ffi/wasm_bridge.ts,
+ * after its self-test and commit check). From then on every search root that would run native in Bun runs in it.
+ * Returns the backend, or null (logged) when its pre-checks cannot be built.
+ */
+export function installNativeRolloutBackend(
+    engine: INativeEngine,
+    modules: INativeRolloutModules,
+): INativeRolloutBackend | null {
+    try {
+        backend = rootStepWithoutSideEffects("backend load", () => nativeRolloutBackendFor(engine, modules));
+    } catch (error) {
+        nativeRolloutLog("load-error", `native rollouts off: ${(error as Error).message}`, loadNoticeLevel());
+        backend = null;
+    }
+    return backend;
+}
+
+function nativeRolloutBackendFor(engine: INativeEngine, modules: INativeRolloutModules): INativeRolloutBackend {
+    const { bridge, compileHocPrecheck, exportBattleState, battleDigest } = modules;
     const v08Manifest = engine.scopeManifest("v0.8");
     const prechecks: Record<NativePolicyVersion, INativePrecheck> = {
         "v0.1": compileHocPrecheck(engine.scopeManifest("v0.1")),
@@ -354,7 +395,7 @@ function loadNativeRolloutBackend(load: (specifier: string) => unknown): INative
             skippedTail: bridge.HOC_PAIR_SKIPPED_TAIL,
         }),
         isRefusal: (error: unknown) => error instanceof bridge.HocError,
-        nowNs: () => bridge.hocNowNs(),
+        nowNs: () => modules.nowNs(),
         refusal: (policy: NativePolicyVersion, battle: Omit<INativeExportBattle, "attackHandler">) =>
             rootStepWithoutSideEffects(
                 "precheck",

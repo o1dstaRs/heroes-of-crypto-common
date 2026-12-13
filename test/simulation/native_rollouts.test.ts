@@ -41,6 +41,7 @@ import {
     rootStepWithoutSideEffects,
     runNativeBank,
     getNativeRolloutBackend,
+    installNativeRolloutBackend,
     setNativeRolloutBackendForTests,
 } from "../../src/simulation/native_rollouts";
 import { DEFAULT_V07_VALUE_WEIGHTS } from "../../src/simulation/v0_7_value_weights";
@@ -829,6 +830,62 @@ describe("native root export", () => {
             if (mode === undefined) delete process.env.HOC_NATIVE_ROLLOUTS;
             else process.env.HOC_NATIVE_ROLLOUTS = mode;
             restoreDeterministicRandomState(saved);
+        }
+    });
+
+    test("a host without bun:ffi installs its own engine (a browser's WebAssembly module)", () => {
+        class FakeHocError extends Error {}
+        const manifests: string[] = [];
+        const engine = {
+            buildInfo: { commonSha: "test" },
+            load: () => {
+                throw new Error("not loaded here");
+            },
+            rollouts: () => {
+                throw new Error("not run here");
+            },
+            rolloutPairs: () => [],
+            scopeManifest: (policy = "") => {
+                manifests.push(policy);
+                return { scope: { policies: { "v0.8": { switchesRead: [] } } } };
+            },
+        };
+        const modules = {
+            bridge: {
+                HocError: FakeHocError,
+                HOC_PAIR_PLAYED: 0,
+                HOC_PAIR_SKIPPED_ILLEGAL: 1,
+                HOC_PAIR_ABORTED: 2,
+                HOC_PAIR_NOT_REACHED: 3,
+                HOC_PAIR_SKIPPED_TAIL: 4,
+            },
+            nowNs: () => 42n,
+            compileHocPrecheck: () => ({ refusal: () => null }),
+            exportBattleState: () => ({}),
+            battleDigest: () => ({ fight: {} }),
+        };
+        try {
+            const installed = installNativeRolloutBackend(engine as never, modules as never);
+            expect(installed).not.toBeNull();
+            // Every later root asks for the backend and gets this one, without a Bun loader.
+            expect(getNativeRolloutBackend()).toBe(installed);
+            expect(installed!.engine).toBe(engine as never);
+            expect(installed!.nowNs()).toBe(42n);
+            expect(installed!.isRefusal(new FakeHocError("unsupported request"))).toBe(true);
+            expect(installed!.isRefusal(new Error("a bug"))).toBe(false);
+            expect(installed!.flags).toEqual(FLAGS);
+            expect(manifests.sort()).toEqual(["v0.1", "v0.8"]);
+            // Pre-checks that cannot be built leave every bank in TypeScript.
+            const broken = {
+                ...modules,
+                compileHocPrecheck: () => {
+                    throw new Error("an unreadable manifest");
+                },
+            };
+            expect(installNativeRolloutBackend(engine as never, broken as never)).toBeNull();
+            expect(getNativeRolloutBackend()).toBeNull();
+        } finally {
+            setNativeRolloutBackendForTests(undefined);
         }
     });
 
