@@ -354,7 +354,10 @@ function engineConfigs(unitsHolder: any, grid: any, fightProperties: any): Recor
                 footprintW: unit.getFootprintWidth(),
                 footprintH: unit.getFootprintHeight(),
                 props: plainConfig(unit.getUnitProperties()),
-                initialProps: plainConfig(unit.initialUnitProperties),
+                // The export reads the unit's own fields, protected ones included.
+                initialProps: plainConfig(
+                    (unit as unknown as { readonly initialUnitProperties: object }).initialUnitProperties,
+                ),
             };
         }
     }
