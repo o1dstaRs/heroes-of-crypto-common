@@ -199,7 +199,8 @@ const genomeFromParsedJson = (parsed: unknown, id: string, options: ILeagueGenom
 export function parseDraftGenome(
     spec: string,
     id: string = "draft-config",
-    cwd: string = process.cwd(),
+    // Resolved only when the spec names a file: a browser has no working directory (nor process.cwd).
+    cwd?: string,
 ): ILeagueGenome {
     const trimmed = spec.trim();
     if (!trimmed) {
@@ -254,7 +255,9 @@ export function parseDraftGenome(
         );
     }
     const raw =
-        trimmed.startsWith("[") || trimmed.startsWith("{") ? trimmed : readFileSync(resolve(cwd, trimmed), "utf8");
+        trimmed.startsWith("[") || trimmed.startsWith("{")
+            ? trimmed
+            : readFileSync(resolve(cwd ?? process.cwd(), trimmed), "utf8");
     return genomeFromParsedJson(JSON.parse(raw) as unknown, id);
 }
 

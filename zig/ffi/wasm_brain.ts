@@ -16,7 +16,6 @@ import {
     ZIG_BOT_SEARCH_TIME_MS,
 } from "../../src/simulation/bot_seat/seat_search";
 import {
-    getNativeRolloutBackend,
     installNativeRolloutBackend,
     type INativeEngine,
     type INativeRolloutModules,
@@ -56,6 +55,8 @@ export type WasmBrainHostStart =
     | { readonly ok: true; readonly turnsPerMs: number; readonly buildInfo: IHocBuildInfo }
     | { readonly ok: false; readonly reason: string; readonly turnsPerMs?: number };
 
+let hostStarted = false;
+
 /** The engine's rollout speed on the benchmark, in rollout turns per ms. */
 export function measureHocRolloutSpeed(engine: HocEngine, benchmark: IWasmBrainBenchmark): number {
     const minMs = benchmark.minMs ?? 250;
@@ -85,9 +86,9 @@ export async function startWasmBrainHost(
     module: BufferSource | WebAssembly.Module | Response | Promise<Response>,
     options: { readonly commonSha: string; readonly benchmark: IWasmBrainBenchmark },
 ): Promise<WasmBrainHostStart> {
-    if (getNativeRolloutBackend() !== null) {
-        return { ok: false, reason: "this process already has a native rollout backend" };
-    }
+    // Asking getNativeRolloutBackend() here would run Bun's loader, which a browser does not have.
+    if (hostStarted) return { ok: false, reason: "this process already started its engine" };
+    hostStarted = true;
     let reason = "the engine refused";
     try {
         const lib = await instantiateHocWasm(module);
