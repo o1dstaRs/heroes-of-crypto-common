@@ -303,6 +303,13 @@ export class BotSeatBrain {
     public get searchCircuit(): string {
         return this.search.circuitState;
     }
+    /**
+     * Searched turns the clock stopped before the turn budget did (the Zig ladder's IBrainSearchReport.clockCuts): a
+     * host slower than the budget assumes plays shallower than the server would. 0 for a search without that ladder.
+     */
+    public get searchClockCuts(): number {
+        return (this.search.driver as { readonly clockCuts?: number } | undefined)?.clockCuts ?? 0;
+    }
     private searchEnabled(seat: IBotSeatBrainSeat, strategyVersion: string): boolean {
         return strategyVersion === BOT_SEARCH_AI_VERSION && seat.search;
     }

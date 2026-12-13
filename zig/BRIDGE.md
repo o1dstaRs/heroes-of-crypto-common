@@ -538,6 +538,21 @@ for the native library: 75-78% of native. Its values, per-pair records, v0.1 pla
 native library's, and it passes the self-test bit for bit under both engines. SIMD (`simd128`) measured no faster, so
 the module needs none. `bun zig/ffi/wasm_smoke.ts [hocsim.wasm]` repeats the comparison (exit 1 on any difference).
 
+### A bot seat brain in a browser
+
+`ffi/wasm_brain.ts` runs a bot seat as the game server's brain workers do. `startWasmBrainHost(module, { commonSha,
+benchmark })` instantiates the module, refuses another common commit or a failed self-test, times the rollouts on the
+self-test fixture (`src/selftest/state.json` and `requests.json`) and installs the native rollout backend. It refuses an
+engine under `WASM_BRAIN_MIN_TURNS_PER_MS`: twice the speed at which the production ladder reaches its turn budget
+(`ZIG_BOT_SEARCH_ROLLOUT_TURNS`) before its clock (`ZIG_BOT_SEARCH_TIME_MS`), about 10.3 rollout turns per ms. A slower
+machine would stop the ladder shallower and play a weaker bot. `createWasmBotSeatBrain(seed)` is common's `BotSeatBrain`
+on the production host (`createHostBotSeatSearchDriver` with `PRODUCTION_BOT_SEAT_SEARCH_HOST` and the server's native
+harness); `brain.searchClockCuts` counts the decisions the clock still stopped before the budget.
+
+`bun zig/ffi/wasm_brain_smoke.ts [hocsim.wasm]` decides the recorded live turns in `test/fixtures/bot_seat` on the
+production ladder with the shared library and with the module (one process each) and requires the same decisions. On
+2026-12-13 (M4 Max) the module's decisions took 55-125 ms against 44-96 ms native, all three identical.
+
 ## How it is checked
 
 - `hoc-sim resume <recording>`: a `RECORD_RESUME` recording embeds exports at decision boundaries (an advance has just

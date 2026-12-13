@@ -74,6 +74,11 @@ export interface IBrainSearchReport {
     level: string;
     elapsedMs: number;
     levels: Record<string, number>;
+    /**
+     * Clocked decisions that stopped short of their turn budget because of the clock: the host was too slow to search as
+     * deep as the budget allows (a faster host would have played a deeper level).
+     */
+    clockCuts: number;
 }
 
 type BudgetedDriver = Pick<SearchDriver, "chooseDecisionWithinBudget" | "onFightReady" | "onMatchEnd">;
@@ -92,7 +97,13 @@ export class TimedDeepeningSearchDriver implements IBotSearchDriver {
     }>;
     private readonly thinkMs: number;
     private readonly now: () => number;
-    public readonly report: IBrainSearchReport = { decisions: 0, level: "none", elapsedMs: 0, levels: {} };
+    public readonly report: IBrainSearchReport = {
+        decisions: 0,
+        level: "none",
+        elapsedMs: 0,
+        levels: {},
+        clockCuts: 0,
+    };
     public get nativeRolloutSources() {
         return nativeSources(this.stock, this.levels);
     }
@@ -198,7 +209,13 @@ export class TurnBudgetDeepeningSearchDriver implements IBotSearchDriver {
     private readonly budgetTurns: number;
     private readonly nativeRolloutReuse: boolean | TeamType;
     private readonly clock: { readonly limitMs: number; readonly now: () => number } | undefined;
-    public readonly report: IBrainSearchReport = { decisions: 0, level: "none", elapsedMs: 0, levels: {} };
+    public readonly report: IBrainSearchReport = {
+        decisions: 0,
+        level: "none",
+        elapsedMs: 0,
+        levels: {},
+        clockCuts: 0,
+    };
     public get nativeRolloutSources() {
         return nativeSources(this.stock, this.levels);
     }
@@ -239,13 +256,14 @@ export class TurnBudgetDeepeningSearchDriver implements IBotSearchDriver {
             (typeof this.nativeRolloutReuse === "number" && unit.getTeam() === this.nativeRolloutReuse)
                 ? new NativeRolloutReuse()
                 : undefined;
+        let clockCut = false;
         for (const candidate of this.levels) {
             const remainingMs = clock ? clock.limitMs - reservedMs - elapsedMs : undefined;
-            if (
-                remaining <= 0 ||
-                previous * candidate.costRatio > remaining ||
-                (remainingMs !== undefined && previousMs * candidate.costRatio > remainingMs)
-            ) {
+            if (remaining <= 0 || previous * candidate.costRatio > remaining) {
+                break;
+            }
+            if (remainingMs !== undefined && previousMs * candidate.costRatio > remainingMs) {
+                clockCut = true;
                 break;
             }
             const result = candidate.driver.chooseDecisionWithinBudget(unit, version, incumbent, rootDecisionContext, {
@@ -255,7 +273,15 @@ export class TurnBudgetDeepeningSearchDriver implements IBotSearchDriver {
             });
             remaining -= result.rolloutTurns;
             const finishedAtMs = elapsed();
-            if (!result.withinBudget || (clock && finishedAtMs > clock.limitMs)) {
+            if (
+                clock &&
+                (finishedAtMs > clock.limitMs ||
+                    (!result.withinBudget && remainingMs !== undefined && finishedAtMs - elapsedMs >= remainingMs))
+            ) {
+                clockCut = true;
+                break;
+            }
+            if (!result.withinBudget) {
                 break;
             }
             best = result.actions;
@@ -276,6 +302,7 @@ export class TurnBudgetDeepeningSearchDriver implements IBotSearchDriver {
         this.report.level = level;
         this.report.elapsedMs = elapsed();
         this.report.levels[level] = (this.report.levels[level] ?? 0) + 1;
+        if (clockCut) this.report.clockCuts += 1;
         return best;
     }
     public onFightReady(): void {

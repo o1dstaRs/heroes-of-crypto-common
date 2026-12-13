@@ -13,6 +13,7 @@
  * A bot seat's search, as the server builds it for its persistent bot seats, so any host (the server, or a browser
  * running the seat beside its WebAssembly engine) builds the same one. Server-only switches arrive as arguments.
  */
+export * from "./ai_environment";
 export * from "./brain";
 export * from "./decide_turn";
 export * from "./deepening_search";

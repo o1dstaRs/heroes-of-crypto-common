@@ -110,6 +110,8 @@ export const createHostBotSeatSearchDriver = (
     readonly statistics?: IThinkTimeStatistics;
     readonly searchProfileRevision?: string;
     readonly nativeRolloutSources?: readonly Readonly<INativeRolloutStatistics>[];
+    /** Searches the clock stopped before the Zig ladder's turn budget (IBrainSearchReport.clockCuts). */
+    readonly clockCuts?: number;
 } => {
     if (!options.deepFit || version !== BOT_SEARCH_AI_VERSION || profile !== BOT_SEARCH_PRODUCTION_PROFILE) {
         return createBotSeatSearchDriver(deps, match, version, profile, options);
@@ -164,6 +166,9 @@ export const createHostBotSeatSearchDriver = (
         },
         get nativeRolloutSources() {
             return [...timed.nativeRolloutSources, ...(lavaSearch?.nativeRolloutSources ?? [])];
+        },
+        get clockCuts() {
+            return timed.report.clockCuts + (lavaSearch?.report.clockCuts ?? 0);
         },
         get statistics(): IThinkTimeStatistics {
             const levels = { ...timed.report.levels };
