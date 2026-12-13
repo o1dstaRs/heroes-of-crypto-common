@@ -1,0 +1,180 @@
+/*
+ * -----------------------------------------------------------------------------
+ * This file is part of the common code of the Heroes of Crypto.
+ *
+ * Heroes of Crypto and Heroes of Crypto AI are registered trademarks.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ * -----------------------------------------------------------------------------
+ */
+
+import type { ILookaheadDeps } from "../lookahead";
+import type { ISearchMatchInfo } from "../search_driver";
+import { getNativeRolloutBackend, type INativeRolloutStatistics } from "../native_rollouts";
+
+import { canWidenLavaRoute } from "./lava_route_search";
+import {
+    BOT_SEARCH_AI_VERSION,
+    BOT_SEARCH_PRODUCTION_PROFILE,
+    BOT_SEARCH_PRODUCTION_REVISION,
+    createBotSeatSearchDriver,
+    type BotSearchProfile,
+    type IBotSearchDriverOptions,
+    type BotSeatSearchDriver,
+} from "./search_profile";
+import { createNightmareEmpowerSupport } from "./nightmare_empower_support";
+import { BRAIN_SEARCH_LEVELS, createTimedDeepeningDriver, createTurnBudgetDeepeningDriver } from "./deepening_search";
+
+/*
+ * The search a bot seat's host builds (moved from the server's src/api/game/v1/bot_seat_think.ts). The host reads its
+ * own switches (environment variables on the server, the page's capabilities in a browser) into IBotSeatSearchHost.
+ */
+
+export interface IThinkTimeStatistics {
+    thinkMs: number;
+    decisions: number;
+    [level: string]: number;
+}
+
+export const ZIG_BOT_SEARCH_ROLLOUT_TURNS = 20_000;
+/** Leave 100 ms of the four-second bot budget for search restoration and the play session. */
+export const ZIG_BOT_SEARCH_TIME_MS = 3_900;
+export const ZIG_BOT_SEARCH_ENV = "HOC_A19_ZIG_DEEPENING";
+export const NIGHTMARE_READY_EMPOWER_ENV = "HOC_A19_NIGHTMARE_READY_EMPOWER";
+export const NIGHTMARE_READY_EMPOWER_SUFFIX = "-nightmare-ready-empower-v1";
+export const ZIG_ROLLOUT_REUSE_ENV = "HOC_A19_ZIG_ROLLOUT_REUSE";
+export const ZIG_ROLLOUT_REUSE_SUFFIX = "-rollout-reuse-v1";
+export const ZIG_BOT_SEARCH_REVISION = `${BOT_SEARCH_PRODUCTION_REVISION}-zig-deepening-v1`;
+export const ZIG_LAVA_ROUTE_REVISION = `${ZIG_BOT_SEARCH_REVISION}-lava-ranged-lead-v1`;
+const LAVA_ROUTE_LEVELS = BRAIN_SEARCH_LEVELS.map((level) => ({
+    ...level,
+    budget: { ...level.budget, SEARCH_MAX_MOVES: "3" },
+}));
+
+export const createZigBotSeatSearchDriver = (
+    deps: ILookaheadDeps,
+    match: ISearchMatchInfo,
+    version: string,
+    profile: BotSearchProfile,
+    options: IBotSearchDriverOptions,
+    levels = BRAIN_SEARCH_LEVELS,
+) =>
+    createTurnBudgetDeepeningDriver(
+        deps,
+        match,
+        version,
+        profile,
+        { ...options, timeLimitMs: ZIG_BOT_SEARCH_TIME_MS },
+        ZIG_BOT_SEARCH_ROLLOUT_TURNS,
+        levels,
+    );
+
+/**
+ * What only the host decides about its bot seat's search. The server reads its environment (bot_seat_think.ts); a
+ * browser passes its own answers (native rollouts are "on" once its WebAssembly engine is installed).
+ */
+export interface IBotSeatSearchHost {
+    /** A host think time (ms) that selects the timed deepening instead; undefined for production. */
+    readonly thinkMs?: number;
+    /** The Zig deepening is allowed (HOC_A19_ZIG_DEEPENING is not "0"). */
+    readonly zigDeepening: boolean;
+    /** Native rollouts are switched on (HOC_NATIVE_ROLLOUTS "on"), not off or shadow. */
+    readonly nativeRolloutsOn: boolean;
+    /** Reuse native samples within a turn unless the driver options say otherwise (HOC_A19_ZIG_ROLLOUT_REUSE not "0"). */
+    readonly nativeRolloutReuse: boolean;
+    /** The ready-Empower support for Nightmare decks (HOC_A19_NIGHTMARE_READY_EMPOWER not "off"). */
+    readonly nightmareReadyEmpower: boolean;
+}
+
+/** The production host: every switch at its default, native rollouts on. */
+export const PRODUCTION_BOT_SEAT_SEARCH_HOST: IBotSeatSearchHost = Object.freeze({
+    zigDeepening: true,
+    nativeRolloutsOn: true,
+    nativeRolloutReuse: true,
+    nightmareReadyEmpower: true,
+});
+
+/**
+ * Use the clocked 32-rollout ladder for A19 bot seats with a verified Zig backend. A host's explicit think
+ * time takes precedence. The standard factory handles Premium, older profiles and the TypeScript path.
+ */
+export const createHostBotSeatSearchDriver = (
+    deps: ILookaheadDeps,
+    match: ISearchMatchInfo,
+    version: string,
+    profile: BotSearchProfile,
+    options: IBotSearchDriverOptions,
+    host: IBotSeatSearchHost,
+): BotSeatSearchDriver & {
+    readonly statistics?: IThinkTimeStatistics;
+    readonly searchProfileRevision?: string;
+    readonly nativeRolloutSources?: readonly Readonly<INativeRolloutStatistics>[];
+} => {
+    if (!options.deepFit || version !== BOT_SEARCH_AI_VERSION || profile !== BOT_SEARCH_PRODUCTION_PROFILE) {
+        return createBotSeatSearchDriver(deps, match, version, profile, options);
+    }
+    const thinkMs = host.thinkMs;
+    const zigDeepening =
+        thinkMs === undefined &&
+        deps.nativeHarness?.engine === "server" &&
+        host.zigDeepening &&
+        host.nativeRolloutsOn &&
+        getNativeRolloutBackend() !== null;
+    if (thinkMs === undefined && !zigDeepening) {
+        return createBotSeatSearchDriver(deps, match, version, profile, options);
+    }
+    const timeLimit = thinkMs ?? ZIG_BOT_SEARCH_TIME_MS;
+    const nativeRolloutReuse = options.nativeRolloutReuse ?? host.nativeRolloutReuse;
+    const zigOptions = { ...options, nativeRolloutReuse };
+    const timed = zigDeepening
+        ? createZigBotSeatSearchDriver(deps, match, version, profile, zigOptions)
+        : createTimedDeepeningDriver(deps, match, version, profile, options, timeLimit);
+    const lavaSeat = zigDeepening ? options.lavaRouteTeam : undefined;
+    const lavaSearch =
+        lavaSeat === undefined
+            ? undefined
+            : createZigBotSeatSearchDriver(deps, match, version, profile, zigOptions, LAVA_ROUTE_LEVELS);
+    const center = lavaSearch ? deps.grid.getCenterCells() : [];
+    const support = zigDeepening && host.nightmareReadyEmpower ? createNightmareEmpowerSupport(deps) : undefined;
+    const revision =
+        (lavaSearch ? ZIG_LAVA_ROUTE_REVISION : ZIG_BOT_SEARCH_REVISION) +
+        (nativeRolloutReuse ? ZIG_ROLLOUT_REUSE_SUFFIX : "") +
+        (support ? NIGHTMARE_READY_EMPOWER_SUFFIX : "");
+    return {
+        ...(zigDeepening ? { searchProfileRevision: revision } : {}),
+        chooseDecision: (unit, decisionVersion, incumbent, rootDecisionContext) => {
+            const driver =
+                lavaSearch &&
+                unit.getTeam() === lavaSeat &&
+                canWidenLavaRoute(unit, deps.fightProperties.getCurrentLap(), deps.grid, center)
+                    ? lavaSearch
+                    : timed;
+            const stock = driver.chooseDecision(unit, decisionVersion, incumbent, rootDecisionContext);
+            return support?.choose(unit, stock, rootDecisionContext) ?? stock;
+        },
+        onFightReady() {
+            timed.onFightReady();
+            lavaSearch?.onFightReady();
+            support?.ready();
+        },
+        onMatchEnd(winner, endReason) {
+            timed.onMatchEnd(winner, endReason);
+            lavaSearch?.onMatchEnd(winner, endReason);
+        },
+        get nativeRolloutSources() {
+            return [...timed.nativeRolloutSources, ...(lavaSearch?.nativeRolloutSources ?? [])];
+        },
+        get statistics(): IThinkTimeStatistics {
+            const levels = { ...timed.report.levels };
+            for (const [level, count] of Object.entries(lavaSearch?.report.levels ?? {})) {
+                levels[level] = (levels[level] ?? 0) + count;
+            }
+            return {
+                thinkMs: timeLimit,
+                decisions: timed.report.decisions + (lavaSearch?.report.decisions ?? 0),
+                ...levels,
+            };
+        },
+    };
+};
