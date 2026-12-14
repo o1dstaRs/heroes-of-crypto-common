@@ -16,6 +16,9 @@ import type { IBotSeatBrainSeed } from "../../src/simulation/bot_seat/brain";
 import type { TeamType } from "../../src/generated/protobuf/v1/types_gen";
 import type { IHocRolloutRequest } from "./bridge_core";
 import { createWasmBotSeatBrain, startWasmBrainHost } from "./wasm_brain";
+import { createWasmPremiumTurnBrain } from "./wasm_premium_brain";
+import { deserializeState, serializeState } from "../../src/simulation/session_state/state_codec";
+import { PREMIUM_TURN_STATE_VERSION } from "../../src/premium/turn_state_version";
 import { instantiateHocWasm } from "./wasm_bridge";
 
 interface IRun {
@@ -24,7 +27,26 @@ interface IRun {
     readonly decisions: unknown[];
     readonly clockCuts: number[];
     readonly ms: number[];
+    /** Premium's suggestions for the same turns, from the recorded seat's point of view. */
+    readonly premium: unknown[];
+    readonly premiumCuts: number[];
 }
+
+/** A restart state cut down to the battle the server hands a Premium brain. */
+const premiumState = (restartState: string): string => {
+    const env = deserializeState(restartState) as Record<string, unknown>;
+    return serializeState({
+        v: PREMIUM_TURN_STATE_VERSION,
+        sequence: env.latestSequence,
+        currentActiveUnitId: env.currentActiveUnitId,
+        unitMeta: env.unitMeta,
+        grid: env.grid,
+        fight: env.fight,
+        holder: env.holder,
+        units: env.units,
+        damageStats: env.damageStats,
+    });
+};
 
 const wasmPath = process.argv[3] ?? process.argv[2] ?? new URL("../zig-out/bin/hocsim.wasm", import.meta.url).pathname;
 
@@ -61,7 +83,13 @@ async function decideAll(engine: "native" | "wasm"): Promise<IRun> {
         decisions: [],
         clockCuts: [],
         ms: [],
+        premium: [],
+        premiumCuts: [],
     };
+    const premium = createWasmPremiumTurnBrain(
+        { gridType: fixture.seed.gridType, searchSeed: fixture.seed.searchSeed },
+        { warn: () => undefined },
+    );
     try {
         for (const turn of fixture.turns) {
             const cutsBefore = brain.searchClockCuts;
@@ -69,9 +97,13 @@ async function decideAll(engine: "native" | "wasm"): Promise<IRun> {
             run.decisions.push(brain.decide(turn.team, turn.state));
             run.ms.push(Math.round(performance.now() - started));
             run.clockCuts.push(brain.searchClockCuts - cutsBefore);
+            const premiumCutsBefore = premium.searchClockCuts;
+            run.premium.push(premium.suggest(premiumState(turn.state), turn.team));
+            run.premiumCuts.push(premium.searchClockCuts - premiumCutsBefore);
         }
     } finally {
         brain.end();
+        premium.end();
     }
     return run;
 }
@@ -99,10 +131,18 @@ for (const [index] of native.decisions.entries()) {
             (same ? ", same decision" : ", DIFFERENT decision"),
     );
     if (!same && !cut) failures.push(`turn ${index + 1} decided differently`);
+    const premiumCut = native.premiumCuts[index]! > 0 || wasm.premiumCuts[index]! > 0;
+    const samePremium = JSON.stringify(native.premium[index]) === JSON.stringify(wasm.premium[index]);
+    console.log(
+        `turn ${index + 1} Premium: ` +
+            (premiumCut ? `clock cut (native ${native.premiumCuts[index]}, wasm ${wasm.premiumCuts[index]}), ` : "") +
+            (samePremium ? "same suggestions" : "DIFFERENT suggestions"),
+    );
+    if (!samePremium && !premiumCut) failures.push(`turn ${index + 1} Premium suggested differently`);
 }
 console.log(`wasm speed test: ${wasm.turnsPerMs?.toFixed(1)} rollout turns/ms`);
 if (failures.length) {
     console.error(`FAIL\n${failures.join("\n")}`);
     process.exit(1);
 }
-console.log("ok: the WebAssembly brain decided every uncut turn as the native one");
+console.log("ok: the WebAssembly brains decided and suggested every uncut turn as the native ones");

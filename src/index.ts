@@ -88,6 +88,7 @@ export * from "./ai/tactical_split_placement";
 export * from "./ai/wandering_mage_support";
 export * from "./ai/support_setup";
 export * from "./ai/premium_split_placement";
+export { PREMIUM_TURN_STATE_VERSION } from "./premium/turn_state_version";
 export * from "./ai/setup/artifact_fit";
 export {
     getAIStrategy,
