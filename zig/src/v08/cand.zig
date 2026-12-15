@@ -151,7 +151,7 @@ pub fn sigEqual(a: []const rec.Action, b: []const rec.Action) bool {
                 if (c.has_cell and !sameCell(c.cell, o.cell)) return false;
                 // Fire Wall rotations at one anchor are distinct actions (normalizeFireWallOrientation); other spells
                 // ignore the orientation.
-                if (c.spell == @intFromEnum(st.CastSpell.fire_wall) and c.orientation % 4 != o.orientation % 4) return false;
+                if (c.spell == @backingInt(st.CastSpell.fire_wall) and c.orientation % 4 != o.orientation % 4) return false;
             },
             else => {},
         }
@@ -191,7 +191,7 @@ const Slots = struct {
 /// cell in `cells` order. A ranged area attack (Area Throw, Large Caliber; spells pass false) that catches an Arrows
 /// Wingshield owner hits only the owners: they soak it and nobody beside them is splashed.
 fn affectedUnits(s: *const st.State, cells: []const Cell, out: *Slots, ranged_area: bool) void {
-    var seen: [st.MAX_UNITS]bool = .{false} ** st.MAX_UNITS;
+    var seen: [st.MAX_UNITS]bool = @splat(false);
     for (cells) |cell| {
         if (!engine.cellWithinGrid(cell)) continue;
         const code = s.grid.board[@intCast(cell.x)][@intCast(cell.y)];
@@ -684,7 +684,7 @@ const Gen = struct {
         }
         var before: [st.MAX_UNITS]f64 = undefined;
         for (shooters[0..n], 0..) |k, i| before[i] = self.shooterBest(k);
-        var seen: [st.GRID + 2][st.GRID + 2]bool = .{.{false} ** (st.GRID + 2)} ** (st.GRID + 2);
+        var seen: [st.GRID + 2][st.GRID + 2]bool = @splat(@splat(false));
         var best: ?Cell = null;
         var best_score: f64 = 0;
         for (shooters[0..n_enemy]) |k| {
@@ -866,7 +866,7 @@ const Gen = struct {
         const offsets: []const i32 = if (shower) &.{ -1, 0, 1 } else &.{ 0, -1 };
         const preserve = self.opt.meteor_coverage and spell == .meteorite and util.creature(s, self.c.ui) == .battle_mage;
         const opp = engine.opposite(u.team);
-        var seen: [st.GRID + 2][st.GRID + 2]bool = .{.{false} ** (st.GRID + 2)} ** (st.GRID + 2);
+        var seen: [st.GRID + 2][st.GRID + 2]bool = @splat(@splat(false));
         var impacts: [64]Impact = undefined;
         var n_impacts: usize = 0;
         var best: ?Impact = null;
@@ -1021,7 +1021,7 @@ const Gen = struct {
         const team = u.team;
         const opp = engine.opposite(team);
         for (u.spells[0..u.n_spells]) |*b| {
-            const spell = std.meta.intToEnum(spells.CS, b.spell) catch {
+            const spell = std.enums.fromInt(spells.CS, b.spell) orelse {
                 self.out.incomplete = true;
                 continue;
             };
@@ -1632,7 +1632,7 @@ const Gen = struct {
         const shots: u8 = if (combat.doubleShotAbility(u) != null) 2 else 1;
         const prep = self.prepareShot(shots, true);
         const forced: i32 = if (u.target >= 0 and u.target < s.n_units and !s.units[@intCast(u.target)].isDead()) @as(i32, u.target) else -1;
-        var seen: [st.GRID + 2][st.GRID + 2]bool = .{.{false} ** (st.GRID + 2)} ** (st.GRID + 2);
+        var seen: [st.GRID + 2][st.GRID + 2]bool = @splat(@splat(false));
         var pool: [256]Cell = undefined;
         var np: usize = 0;
         for (s.holderOrder()) |k| {
@@ -1770,7 +1770,7 @@ const Gen = struct {
             nt += 1;
         }
         if (nt == 0) return;
-        var damage: [st.MAX_UNITS]?Dmg = .{null} ** st.MAX_UNITS;
+        var damage: [st.MAX_UNITS]?Dmg = @splat(null);
         const base = engine.baseCell(u);
         const mine = engine.unitCells(u);
         var pairs: [1024]Pair = undefined;
@@ -1888,7 +1888,7 @@ fn capAttack(pairs: anytype, cap: usize, coverage: bool, out: *[1024]u16) usize 
         }
     }.f;
     // Best delivery per distinct target, in first-seen order of the target.
-    var best: [st.MAX_UNITS]i32 = .{-1} ** st.MAX_UNITS;
+    var best: [st.MAX_UNITS]i32 = @splat(-1);
     var first_seen: [st.MAX_UNITS]u8 = undefined;
     var nt: usize = 0;
     for (0..n) |i| {
@@ -1899,7 +1899,7 @@ fn capAttack(pairs: anytype, cap: usize, coverage: bool, out: *[1024]u16) usize 
             nt += 1;
         } else if (precedes(pairs, @intCast(i), @intCast(best[t]))) best[t] = @intCast(i);
     }
-    var used: [1024]bool = .{false} ** 1024;
+    var used: [1024]bool = @splat(false);
     var k: usize = 0;
     for (first_seen[0..nt]) |t| {
         out[k] = @intCast(best[t]);

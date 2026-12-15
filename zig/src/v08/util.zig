@@ -173,9 +173,9 @@ pub fn parseSwitches(v: std.json.Value) ?Switches {
         }
         if (val != .bool) return null;
         var known = false;
-        inline for (std.meta.fields(Switches)) |f| {
-            if (f.type == bool and std.mem.eql(u8, f.name, name)) {
-                @field(out, f.name) = val.bool;
+        inline for (@typeInfo(Switches).@"struct".field_names, @typeInfo(Switches).@"struct".field_types) |f_name, f_type| {
+            if (f_type == bool and std.mem.eql(u8, f_name, name)) {
+                @field(out, f_name) = val.bool;
                 known = true;
             }
         }
@@ -189,9 +189,9 @@ fn parseNameSet(comptime T: type, v: std.json.Value, out: *T) bool {
     for (v.array.items) |item| {
         if (item != .string) return false;
         var known = false;
-        inline for (std.meta.fields(T)) |f| {
-            if (std.mem.eql(u8, f.name, item.string)) {
-                @field(out, f.name) = true;
+        inline for (@typeInfo(T).@"struct".field_names) |f_name| {
+            if (std.mem.eql(u8, f_name, item.string)) {
+                @field(out, f_name) = true;
                 known = true;
             }
         }
@@ -215,7 +215,7 @@ pub const ProtectorRelease = struct {
 };
 
 pub const Battle = struct {
-    creature: [st.MAX_UNITS]Creature = .{.other} ** st.MAX_UNITS,
+    creature: [st.MAX_UNITS]Creature = @splat(.other),
     /// MELEE_MAGIC stacks per team at the start; two or more make v0.7's meleeMagicAnchor army, which keeps v0.6's
     /// decisions without the wait scorer. A team holding a salvage spell (Resurrection, Wind Flow: SALVAGE_SPELLS) is
     /// never an anchor, so its count is 0.
@@ -226,7 +226,7 @@ pub const Battle = struct {
     aura_saturated: [3]bool = .{ false, false, false },
 
     /// Each unit's place in its ids' localeCompare order (UUIDs: the same as byte order), for the TS id tie-breaks.
-    id_rank: [st.MAX_UNITS]u16 = .{0} ** st.MAX_UNITS,
+    id_rank: [st.MAX_UNITS]u16 = @splat(0),
     /// v0.8's ranged positioning runs (V08_RANGED_POSITION_VERSIONS, default "v0.8": production). False for the
     /// v0.8s alias outside that scope, as the plain v0.8s recordings ran.
     ranged_positioning: bool = true,
@@ -246,7 +246,7 @@ pub const Battle = struct {
             if (u.attack_type == AT.MELEE_MAGIC) self.melee_magic[u.team] += 1;
             stacks[u.team] += 1;
             for (u.spells[0..u.n_spells]) |b| {
-                if (b.spell == @intFromEnum(st.CastSpell.resurrection) or b.spell == @intFromEnum(st.CastSpell.wind_flow)) salvage[u.team] = true;
+                if (b.spell == @backingInt(st.CastSpell.resurrection) or b.spell == @backingInt(st.CastSpell.wind_flow)) salvage[u.team] = true;
             }
             for (u.auras[0..u.n_auras]) |d| {
                 if (s.aura_defs[d].range > 0) {
@@ -1143,7 +1143,7 @@ pub fn valueFeaturesV2(s: *const State, team: u8, out: *[VALUE_FEATURES_V2]f64) 
     for (0..30) |i| out[30 + i] = if (rangedness != 0) out[i] * rangedness else 0;
 }
 
-/// Math.exp (cmath.zig: glibc's on Linux, not the bundled compiler-rt exp).
+/// Math.exp (cmath.zig: glibc's on Linux, libSystem's on macOS, not the bundled compiler-rt exp).
 const cExp = @import("../cmath.zig").cExp;
 
 /// SearchDriver.leafValue with the production V2 model (V08_A13_VALUE_LEAF) and no research logit adjustments:

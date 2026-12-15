@@ -206,8 +206,8 @@ const WOLF_TRAIL_BLESSING_BIT: u32 = 1024;
 /// The blessing names as a spell-list id mask (the ids blessingBit maps to a non-zero bit).
 const BLESSING_IDS: u128 = blk: {
     var m: u128 = 0;
-    for (@typeInfo(st.SpellId).@"enum".fields) |f| {
-        if (blessingBit(@enumFromInt(f.value)) != 0) m |= @as(u128, 1) << f.value;
+    for (@typeInfo(st.SpellId).@"enum".field_values) |f_value| {
+        if (blessingBit(@fromBackingInt(@intCast(f_value))) != 0) m |= @as(u128, 1) << f_value;
     }
     break :blk m;
 };
@@ -895,7 +895,7 @@ fn removeAbilityMechanics(s: *State, u: *Unit, gone: *const Ability) void {
 
 /// isDirectAbilitySpellEntry: ":X" or "System:X".
 inline fn isDirectEntry(e: st.BookEntry, spell: st.CastSpell) bool {
-    return e.spell == @intFromEnum(spell) and e.normalized() == st.BookEntry.NO_FACTION;
+    return e.spell == @backingInt(spell) and e.normalized() == st.BookEntry.NO_FACTION;
 }
 
 fn removeDirectEntries(u: *Unit, spell: st.CastSpell) void {
@@ -911,7 +911,7 @@ fn removeDirectEntries(u: *Unit, spell: st.CastSpell) void {
 /// The spell charges a card owns (isSpellOwnedBySpellbook for a SPELLBOOK card: a faction entry of one of its spells;
 /// isDirectAbilitySpellEntry for a castable ability).
 fn ownsEntry(id: st.AbilityId, e: st.BookEntry) bool {
-    if (id.isSpellbook()) return e.prefix != st.BookEntry.NO_FACTION and e.spell != st.NO_SPELL and id.ownsSpell(@enumFromInt(e.spell));
+    if (id.isSpellbook()) return e.prefix != st.BookEntry.NO_FACTION and e.spell != st.NO_SPELL and id.ownsSpell(@fromBackingInt(@intCast(e.spell)));
     if (id.castable()) |spell| return isDirectEntry(e, spell);
     return false;
 }
@@ -1110,7 +1110,7 @@ pub fn addAbility(s: *State, u: *Unit, a: Ability) bool {
             if (u.n_book >= st.MAX_BOOK) {
                 s.overflow = true;
             } else {
-                u.book[u.n_book] = .{ .spell = @intFromEnum(spell), .prefix = st.BookEntry.NO_FACTION };
+                u.book[u.n_book] = .{ .spell = @backingInt(spell), .prefix = st.BookEntry.NO_FACTION };
                 u.n_book += 1;
             }
         }

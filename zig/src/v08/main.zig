@@ -20,6 +20,7 @@
 //!       kind, actions, target, stand and target cells, expected damage and kill.
 
 const std = @import("std");
+const cli = @import("../cli_io.zig");
 const rec = @import("../recording.zig");
 const st = @import("../state.zig");
 const engine = @import("../engine.zig");
@@ -223,15 +224,15 @@ fn dumpUnits(s: *const st.State, actor: u8) void {
 }
 
 fn layers(gpa: std.mem.Allocator, path: []const u8, top: policy.Level, passes: bool, max_fail: usize) !bool {
-    const buf = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 34);
+    const buf = try cli.readAll(gpa, path);
     defer gpa.free(buf);
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     var decision_arena = std.heap.ArenaAllocator.init(gpa);
     defer decision_arena.deinit();
 
-    var stats = std.StringArrayHashMap(Stat).init(gpa);
-    defer stats.deinit();
+    var stats: std.array_hash_map.String(Stat) = .empty;
+    defer stats.deinit(gpa);
     var games: usize = 0;
     var unparsed: usize = 0;
     var engine_stops: usize = 0;
@@ -270,7 +271,7 @@ fn layers(gpa: std.mem.Allocator, path: []const u8, top: policy.Level, passes: b
                     const da = decision_arena.allocator();
                     const logged = try parseLayers(da, game.ids, logged_raw);
                     // The AI target memory the decision started from.
-                    s.ai_prev_target = .{-1} ** st.MAX_UNITS;
+                    s.ai_prev_target = @splat(-1);
                     for (rec.get(raw, "memory").array.items) |pair| {
                         const a_uid = rec.unitIndex(game.ids, pair.array.items[0].string) catch continue;
                         const t_uid = rec.unitIndex(game.ids, pair.array.items[1].string) catch continue;
@@ -315,7 +316,7 @@ fn layers(gpa: std.mem.Allocator, path: []const u8, top: policy.Level, passes: b
                             seen += 1;
                         }
                         const m = mine orelse continue; // not ported (above --top) or not reached by the Zig chain
-                        const gop = try stats.getOrPut(l.name);
+                        const gop = try stats.getOrPut(gpa, l.name);
                         if (!gop.found_existing) {
                             gop.key_ptr.* = try gpa.dupe(u8, l.name); // the recording arena is reset per game
                             gop.value_ptr.* = .{};
@@ -332,7 +333,7 @@ fn layers(gpa: std.mem.Allocator, path: []const u8, top: policy.Level, passes: b
                             std.debug.print("seed {d} step {d} unit {d} layer {s}: differs (rng in {d}/{d} out {d}/{d})\n", .{ game.seed, i, step.action.decide.unit, l.name, m.rin, l.rin, m.rout, l.rout });
                             printActions("ts ", l.out);
                             printActions("zig", m.out);
-                            if (std.posix.getenv("V08_DEBUG") != null) dumpUnits(&s, ui);
+                            if (cli.getenv("V08_DEBUG") != null) dumpUnits(&s, ui);
                         }
                         break; // later layers build on this one
                     }
@@ -352,7 +353,7 @@ fn layers(gpa: std.mem.Allocator, path: []const u8, top: policy.Level, passes: b
                             var pout: ai.Decision = .{};
                             if (!lv8.runPass(&pc, pass, &input, &pout)) continue;
                             const key = try std.fmt.allocPrint(da, "pass {s}", .{l.name});
-                            const gop = try stats.getOrPut(key);
+                            const gop = try stats.getOrPut(gpa, key);
                             if (!gop.found_existing) {
                                 gop.key_ptr.* = try gpa.dupe(u8, key);
                                 gop.value_ptr.* = .{};
@@ -424,7 +425,7 @@ fn printList(label: []const u8, kinds: []const []const u8, targets: []const i16,
 /// unit, the enemy shooters with shots that a stand it can reach (its own body or a known route's end) would pin
 /// (adjacent), and whether the recorded decision pins one or two of them.
 fn censusPins(gpa: std.mem.Allocator, path: []const u8) !void {
-    const buf = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 34);
+    const buf = try cli.readAll(gpa, path);
     defer gpa.free(buf);
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
@@ -528,7 +529,7 @@ fn num(v: std.json.Value) f64 {
 }
 
 fn leafCheck(gpa: std.mem.Allocator, path: []const u8, max_fail: usize) !bool {
-    const buf = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 34);
+    const buf = try cli.readAll(gpa, path);
     defer gpa.free(buf);
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
@@ -589,7 +590,7 @@ fn leafCheck(gpa: std.mem.Allocator, path: []const u8, max_fail: usize) !bool {
 }
 
 fn candidates(gpa: std.mem.Allocator, path: []const u8, max_fail: usize) !bool {
-    const buf = try std.fs.cwd().readFileAlloc(gpa, path, 1 << 34);
+    const buf = try cli.readAll(gpa, path);
     defer gpa.free(buf);
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
@@ -623,7 +624,7 @@ fn candidates(gpa: std.mem.Allocator, path: []const u8, max_fail: usize) !bool {
                     _ = decision_arena.reset(.retain_capacity);
                     const da = decision_arena.allocator();
                     const logged = try parseLayers(da, game.ids, logged_raw);
-                    s.ai_prev_target = .{-1} ** st.MAX_UNITS;
+                    s.ai_prev_target = @splat(-1);
                     for (rec.get(raw, "memory").array.items) |pair| {
                         const a_uid = rec.unitIndex(game.ids, pair.array.items[0].string) catch continue;
                         const t_uid = rec.unitIndex(game.ids, pair.array.items[1].string) catch continue;

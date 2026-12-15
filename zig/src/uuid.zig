@@ -84,7 +84,7 @@ pub fn hashParts(parts: []const []const u8) u32 {
 /// createSecureUuid() while a seeded source is installed (src/utils/lib.ts): the "sim" namespace UUID of the
 /// deterministicUuidSequence value `sequence` (73696d00-0000-4000-80xx-xxxxxxxxxxxx, the counter in bytes 9..15).
 pub fn simUuid(sequence: u64) Uuid {
-    var out: Uuid = .{0} ** 16;
+    var out: Uuid = @splat(0);
     out[0] = 0x73;
     out[1] = 0x69;
     out[2] = 0x6d;

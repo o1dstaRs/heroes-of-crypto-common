@@ -8,6 +8,7 @@
 //!   hoc-sim bench  <recording.jsonl> [--reps N] [--threads N]   time the replay of the same steps
 
 const std = @import("std");
+const cli = @import("cli_io.zig");
 const rec = @import("recording.zig");
 const st = @import("state.zig");
 const engine = @import("engine.zig");
@@ -20,7 +21,7 @@ const rollout = @import("rollout.zig");
 const digest = @import("digest.zig");
 
 fn readAll(alloc: std.mem.Allocator, path: []const u8) ![]u8 {
-    return std.fs.cwd().readFileAlloc(alloc, path, 1 << 34);
+    return cli.readAll(alloc, path);
 }
 
 fn argValue(args: []const []const u8, name: []const u8, default: usize) usize {
@@ -200,10 +201,10 @@ fn bench(gpa: std.mem.Allocator, path: []const u8, reps: usize, threads: usize) 
     const handles = try gpa.alloc(std.Thread, n);
     defer gpa.free(handles);
 
-    var timer = try std.time.Timer.start();
+    const timer = cli.Stopwatch.begin();
     for (0..n) |t| handles[t] = try std.Thread.spawn(.{}, benchWorker, .{ games, reps, &step_counts[t], &checks[t] });
     for (handles) |h| h.join();
-    const ns = timer.read();
+    const ns = timer.readNs();
 
     var steps: u64 = 0;
     var check: u64 = 0;
@@ -246,12 +247,12 @@ fn pathCheck(gpa: std.mem.Allocator, file: []const u8, max_fail: usize) !bool {
         for (0..st.GRID) |x| {
             for (0..st.GRID) |y| aggr[x][y] = if (aggr_v == .array) @intCast(rec.int(aggr_v.array.items[x].array.items[y])) else 1;
         }
-        var vine_cells: [st.GRID]u16 = .{0} ** st.GRID;
+        var vine_cells: [st.GRID]u16 = @splat(0);
         const vines_v = rec.get(v, "vines");
         if (vines_v == .array) {
             for (vines_v.array.items) |c| vine_cells[@intCast(rec.int(c.array.items[0]))] |= @as(u16, 1) << @intCast(rec.int(c.array.items[1]));
         }
-        var fire_cells: [st.GRID]u16 = .{0} ** st.GRID;
+        var fire_cells: [st.GRID]u16 = @splat(0);
         const fire_v = rec.get(v, "fireWalls");
         if (fire_v == .array) {
             for (fire_v.array.items) |c| fire_cells[@intCast(rec.int(c.array.items[0]))] |= @as(u16, 1) << @intCast(rec.int(c.array.items[1]));
@@ -520,7 +521,7 @@ fn resumeCheck(gpa: std.mem.Allocator, file: []const u8, max_fail: usize) !bool 
                 continue;
             }
             var why: snapshot.Why = .{};
-            var timer = try std.time.Timer.start();
+            const timer = cli.Stopwatch.begin();
             const created = rec.get(p, "summonsCreated");
             const s = snapshot.load(rec.get(p, "state"), game.ids, .{
                 .rng = @intCast(rec.int(rec.get(p, "rng"))),
@@ -543,7 +544,7 @@ fn resumeCheck(gpa: std.mem.Allocator, file: []const u8, max_fail: usize) !bool 
                 }
                 continue;
             };
-            load_ns += timer.read();
+            load_ns += timer.readNs();
             // The snapshot is the state after the step before the decision.
             var m: compare.Mismatch = .{};
             const r0_ok = s.rng.state == game.steps[k].r0 and s.active >= 0 and s.units[@intCast(s.active)].uid == game.steps[k].action.decide.unit;
@@ -593,7 +594,7 @@ fn playState(gpa: std.mem.Allocator, file: []const u8, max_laps: i32) !bool {
     try out.writer.print("{{\"result\":{{\"end\":{d},\"winner\":{d},\"lap\":{d},\"steps\":{d},\"decisions\":{d},\"rng\":{d}}},\"digest\":", .{ r.end, r.winner, r.lap, r.steps, r.decisions, r.rng });
     try digest.write(&out.writer, &s, try summoned.table(arena, ids));
     try out.writer.writeAll("}\n");
-    try std.fs.File.stdout().writeAll(out.written());
+    try cli.writeStdout(out.written());
     return true;
 }
 
@@ -640,7 +641,7 @@ const TraceOut = struct {
             .area_throw_attack => |x| try w.print("area_throw_attack {s} {d},{d}", .{ self.id8(s, x.attacker, &b1), x.target_cell.x, x.target_cell.y }),
             .obstacle_attack => |x| try w.print("obstacle_attack {s} {d},{d}", .{ self.id8(s, x.attacker, &b1), x.target_x, x.target_y }),
             .cast_spell => |x| {
-                const name = if (x.spell < st.N_CAST_SPELLS) @as(st.CastSpell, @enumFromInt(x.spell)).name() else "?";
+                const name = if (x.spell < st.N_CAST_SPELLS) @as(st.CastSpell, @fromBackingInt(@intCast(x.spell))).name() else "?";
                 try w.print("cast_spell {s} {s}", .{ self.id8(s, x.caster, &b1), name });
                 if (x.has_target) try w.print(" {s}", .{self.id8(s, x.target, &b2)});
                 if (x.has_cell) try w.print(" at {d},{d}", .{ x.cell.x, x.cell.y });
@@ -782,11 +783,11 @@ fn rolloutTrace(gpa: std.mem.Allocator, state_file: []const u8, request_file: []
     var value: [1]f64 = .{0};
     const n = rollout.run(&h.state, &e.scratch, &req, &value, &ctl) catch |err| {
         try out.writer.print("{{\"error\":\"{s}\"}}\n", .{@errorName(err)});
-        try std.fs.File.stdout().writeAll(out.written());
+        try cli.writeStdout(out.written());
         return false;
     };
     try out.writer.print("{{\"value\":{d},\"written\":{d},\"turns\":{d}}}\n", .{ value[0], n, ctl.turns });
-    try std.fs.File.stdout().writeAll(out.written());
+    try cli.writeStdout(out.written());
     return true;
 }
 
@@ -805,15 +806,15 @@ fn rolloutBench(gpa: std.mem.Allocator, dir_path: []const u8, reps: usize) !bool
         }
         cases.deinit(gpa);
     }
-    var dir = try std.fs.cwd().openDir(dir_path, .{ .iterate = true });
-    defer dir.close();
+    var dir = try std.Io.Dir.cwd().openDir(cli.io, dir_path, .{ .iterate = true });
+    defer dir.close(cli.io);
     var names: std.ArrayList([]u8) = .empty;
     defer {
         for (names.items) |n| gpa.free(n);
         names.deinit(gpa);
     }
     var it = dir.iterate();
-    while (try it.next()) |entry| {
+    while (try it.next(cli.io)) |entry| {
         if (entry.name[0] == '.' or !std.mem.endsWith(u8, entry.name, ".req.json")) continue;
         try names.append(gpa, try gpa.dupe(u8, entry.name[0 .. entry.name.len - ".req.json".len]));
     }
@@ -824,9 +825,9 @@ fn rolloutBench(gpa: std.mem.Allocator, dir_path: []const u8, reps: usize) !bool
     }.lt);
     for (names.items) |name| {
         var buf: [256]u8 = undefined;
-        const state = try dir.readFileAlloc(gpa, try std.fmt.bufPrint(&buf, "{s}.state.json", .{name}), 1 << 30);
-        const req = try dir.readFileAlloc(gpa, try std.fmt.bufPrint(&buf, "{s}.req.json", .{name}), 1 << 30);
-        const out = try dir.readFileAlloc(gpa, try std.fmt.bufPrint(&buf, "{s}.out.json", .{name}), 1 << 30);
+        const state = try dir.readFileAlloc(cli.io, try std.fmt.bufPrint(&buf, "{s}.state.json", .{name}), gpa, .limited(1 << 30));
+        const req = try dir.readFileAlloc(cli.io, try std.fmt.bufPrint(&buf, "{s}.req.json", .{name}), gpa, .limited(1 << 30));
+        const out = try dir.readFileAlloc(cli.io, try std.fmt.bufPrint(&buf, "{s}.out.json", .{name}), gpa, .limited(1 << 30));
         defer gpa.free(out);
         const parsed = try std.json.parseFromSlice(struct { values: []f64, turns: u64 }, gpa, out, .{});
         defer parsed.deinit();
@@ -838,8 +839,7 @@ fn rolloutBench(gpa: std.mem.Allocator, dir_path: []const u8, reps: usize) !bool
     // Thread CPU time, not wall time: the bench host is often shared.
     const cpuNow = struct {
         fn f() u64 {
-            const t = std.posix.clock_gettime(std.posix.CLOCK.THREAD_CPUTIME_ID) catch return 0;
-            return @as(u64, @intCast(t.sec)) * std.time.ns_per_s + @as(u64, @intCast(t.nsec));
+            return cli.threadCpuNs();
         }
     }.f;
     var load_ns: u64 = 0;
@@ -889,7 +889,7 @@ fn nativeBenchWorker(inits: []const st.State, r0s: []const u32, reps: usize, out
             var s = init_state;
             s.rng.state = r0;
             const end = ai.playMatch(&s, 60, null);
-            check +%= s.rng.state +% @intFromEnum(end);
+            check +%= s.rng.state +% @backingInt(end);
             n += 1;
         }
     }
@@ -924,23 +924,21 @@ fn nativeBench(gpa: std.mem.Allocator, file: []const u8, reps: usize, threads: u
     defer gpa.free(checks);
     const handles = try gpa.alloc(std.Thread, n);
     defer gpa.free(handles);
-    var timer = try std.time.Timer.start();
+    const timer = cli.Stopwatch.begin();
     for (0..n) |t| handles[t] = try std.Thread.spawn(.{}, nativeBenchWorker, .{ inits.items, r0s.items, reps, &counts[t], &checks[t] });
     for (handles) |h| h.join();
-    const ns = timer.read();
+    const ns = timer.readNs();
     var games: u64 = 0;
     for (counts) |x| games += x;
     const per_game_us = @as(f64, @floatFromInt(ns)) / @as(f64, @floatFromInt(games)) * @as(f64, @floatFromInt(n)) / 1000;
     std.debug.print("native-bench: {d} battles x {d} reps x {d} threads in {d:.1} ms -> {d:.1} us/battle per thread, {d:.0} battles/s total (check {x})\n", .{ inits.items.len, reps, n, @as(f64, @floatFromInt(ns)) / 1e6, per_game_us, @as(f64, @floatFromInt(games)) / (@as(f64, @floatFromInt(ns)) / 1e9), c0 });
 }
 
-pub fn main() !void {
-    var gpa_state: std.heap.GeneralPurposeAllocator(.{}) = .init;
-    defer _ = gpa_state.deinit();
-    const gpa = gpa_state.allocator();
-
-    const args = try std.process.argsAlloc(gpa);
-    defer std.process.argsFree(gpa, args);
+pub fn main(init: std.process.Init) !void {
+    cli.io = init.io;
+    cli.environ = init.environ_map;
+    const gpa = init.gpa;
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len < 3) {
         std.debug.print("usage: hoc-sim (parity|native|resume|bench|native-bench|paths) <recording.jsonl> [--max-fail N] [--reps N] [--threads N]\n       hoc-sim play-state <state.json> [--max-laps N]\n       hoc-sim rollout-trace <state.json> <request.json> [--pair K]\n       hoc-sim rollout-bench <dir> [--reps N]\n", .{});
         std.process.exit(2);

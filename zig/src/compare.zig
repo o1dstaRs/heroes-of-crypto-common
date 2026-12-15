@@ -173,7 +173,7 @@ fn bookSpellsMatch(u: *const st.Unit, text: []const u8) bool {
         const colon = std.mem.lastIndexOfScalar(u8, e, ':') orelse return false;
         const b = u.spells[i];
         if (b.spell >= st.N_CAST_SPELLS) return false;
-        if (!std.mem.eql(u8, e[0..colon], @as(st.CastSpell, @enumFromInt(b.spell)).name())) return false;
+        if (!std.mem.eql(u8, e[0..colon], @as(st.CastSpell, @fromBackingInt(@intCast(b.spell))).name())) return false;
         const amount = std.fmt.parseInt(u32, e[colon + 1 ..], 10) catch return false;
         if (amount != b.amount) return false;
     }

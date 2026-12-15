@@ -5,6 +5,9 @@ on a native simulator. It now ships: the package includes the FFI bridge (`zig/f
 files, `src/simulation/native_rollouts.ts` loads it, the server's bot seats run their rollouts through it, and
 `test/simulation/native_rollouts.test.ts` and `native_v08_mirrors.test.ts` cover it. CI does not build the library.
 
+Build it with Zig 0.17.1: the command line (`zig build`), the shared library, the browser module (`zig build wasm`),
+the server's Linux library and the Mac app's engine all use that one compiler.
+
 A bridge (`BRIDGE.md`) hands a live TypeScript battle to the engine mid-fight: `parity/state_export.ts` exports it,
 `src/snapshot.zig` loads it (refusing what the port does not model), and a C ABI (`zig build lib`, `ffi/bridge.ts`)
 plays it out or runs A19 search rollouts on it, with v0.1 or the native v0.8 policy (`src/v08`) on each seat, the

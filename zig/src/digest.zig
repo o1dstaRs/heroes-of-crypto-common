@@ -19,7 +19,7 @@ const Writer = std.Io.Writer;
 const State = st.State;
 
 fn spellName(spell: u8) []const u8 {
-    return if (spell < st.N_CAST_SPELLS) @as(st.CastSpell, @enumFromInt(spell)).name() else "?";
+    return if (spell < st.N_CAST_SPELLS) @as(st.CastSpell, @fromBackingInt(@intCast(spell))).name() else "?";
 }
 
 fn num(w: *Writer, x: f64) Writer.Error!void {

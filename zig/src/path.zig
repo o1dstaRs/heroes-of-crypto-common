@@ -79,7 +79,7 @@ pub const MovePath = struct {
     routes: [MAX_ROUTES]Route = undefined,
     n: u16 = 0,
     /// knownPaths key -> index into routes, or -1.
-    by_key: [256]i16 = .{-1} ** 256,
+    by_key: [256]i16 = @splat(-1),
     /// A capacity of the vine merge was exceeded (routes, the second pass's queue, a route longer than 64 cells): the
     /// result does not follow TypeScript (the AI context flags the state).
     overflow: bool = false,
@@ -507,14 +507,27 @@ inline fn anchorMask(cells: u256, off_x: *const [4]i32, off_y: *const [4]i32, n_
     return a;
 }
 
+/// The keys (x * 16 + y) of the cells of `board` equal to `value` (`negate`: not equal), a column of 16 lanes at a time.
+/// A 256-lane compare cast to u256 compiled to slow code under Zig 0.17.1 (the walker's threat mask alone took half of
+/// native-bench); a 16-lane compare cast to u16 stays a few vector instructions.
+inline fn cellMask(comptime T: type, board: *const [st.GRID][st.GRID]T, comptime value: T, comptime negate: bool) u256 {
+    const v: @Vector(st.GRID, T) = @splat(value);
+    var out: u256 = 0;
+    inline for (0..st.GRID) |x| {
+        const col: @Vector(st.GRID, T) = board[x];
+        const hit = if (negate) col != v else col == v;
+        out |= @as(u256, @as(u16, @bitCast(hit))) << (x * st.GRID);
+    }
+    return out;
+}
+
 fn boardMasks(comptime fly: bool, m: *const Matrix, p: Params, initial: *const Bits, off_x: *const [4]i32, off_y: *const [4]i32, n_off: usize) BoardMasks {
     comptime std.debug.assert(st.GRID == 16);
-    const flat: @Vector(256, i8) = @as([256]i8, @bitCast(m.*));
-    const nonzero: u256 = @bitCast(flat != @as(@Vector(256, i8), @splat(0)));
-    const lava: u256 = @bitCast(flat == @as(@Vector(256, i8), @splat(LAVA)));
+    const nonzero = cellMask(i8, m, 0, true);
+    const lava = cellMask(i8, m, LAVA, false);
     // blocksBody per cell
     const body: u256 = if (fly)
-        nonzero & ~lava & ~@as(u256, @bitCast(flat == @as(@Vector(256, i8), @splat(WATER))))
+        nonzero & ~lava & ~cellMask(i8, m, WATER, false)
     else if (p.made_of_fire) nonzero & ~lava else nonzero;
     var masks = BoardMasks{
         .blocked = anchorMask(body & ~initial.int(), off_x, off_y, n_off),
@@ -522,10 +535,7 @@ fn boardMasks(comptime fly: bool, m: *const Matrix, p: Params, initial: *const B
         .nonzero = nonzero,
         .threat = 0,
     };
-    if (!fly) {
-        const threat: @Vector(256, i16) = @as([256]i16, @bitCast(p.aggr.*));
-        masks.threat = anchorMask(@bitCast(threat != @as(@Vector(256, i16), @splat(0))), off_x, off_y, n_off);
-    }
+    if (!fly) masks.threat = anchorMask(cellMask(i16, p.aggr, 0, true), off_x, off_y, n_off);
     return masks;
 }
 
@@ -587,7 +597,7 @@ const OPEN_NEIGHBOURS: [512]u8 = blk: {
 fn search(comptime fly: bool, comptime pass: Pass, m: *const Matrix, p: Params, out: *MovePath) void {
     // Field by field: a whole-struct `.{}` would build and copy the full route array.
     out.n = 0;
-    out.by_key = .{-1} ** 256;
+    out.by_key = @splat(-1);
     out.overflow = false;
     const w: i32 = p.w;
     const h: i32 = p.h;
@@ -856,7 +866,7 @@ const StrideScratch = struct {
     nq: u16 = 0,
     order: [256]u8 = undefined,
     n_order: u16 = 0,
-    idx: [256]i16 = .{-1} ** 256,
+    idx: [256]i16 = @splat(-1),
     full: bool = false,
 
     fn push(self: *StrideScratch, r: Route) ?u16 {
@@ -901,13 +911,13 @@ fn strideSearch(comptime fly: bool, m: *const Matrix, p: Params, vines: *const [
     const sc = &stride_scratch;
     sc.nq = 0;
     sc.n_order = 0;
-    sc.idx = .{-1} ** 256;
+    sc.idx = @splat(-1);
     sc.full = false;
     const g = Geometry(fly).init(m, p);
     const start = p.start;
     var visited: Bits = .{};
     var allowed: Bits = .{};
-    var left: [256]f64 = .{0} ** 256; // indexedStepsRemaining (a Float64Array: 0 until written)
+    var left: [256]f64 = @splat(0); // indexedStepsRemaining (a Float64Array: 0 until written)
     visited.put(key(start.x, start.y));
     left[key(start.x, start.y)] = p.max_steps;
     _ = sc.push(.{ .cell = start, .parent = -1, .weight = 0, .remaining = p.max_steps, .first_aggr_met = false });
@@ -989,13 +999,13 @@ fn strideSearch(comptime fly: bool, m: *const Matrix, p: Params, vines: *const [
 fn merge(out: *MovePath, sc: *StrideScratch, vines: *const [st.GRID]u16) void {
     const r = &merge_scratch;
     r.n = 0;
-    r.by_key = .{-1} ** 256;
+    r.by_key = @splat(-1);
     r.overflow = false;
     // The merged values: (from the second pass, source index), in knownPaths order.
     const Src = struct { stride: bool, i: u16 };
     var values: [256]Src = undefined;
     var n_values: usize = 0;
-    var pos: [256]i16 = .{-1} ** 256;
+    var pos: [256]i16 = @splat(-1);
     for (out.routes[1..out.n], 1..) |rt, i| {
         const k = key(rt.cell.x, rt.cell.y);
         pos[k] = @intCast(n_values);
@@ -1015,8 +1025,8 @@ fn merge(out: *MovePath, sc: *StrideScratch, vines: *const [st.GRID]u16) void {
         }
     }
     // Where each source route lands in the result (-1: not copied yet); both starts are routes[0].
-    var map_first: [MAX_ROUTES]i16 = .{-1} ** MAX_ROUTES;
-    var map_stride: [StrideScratch.MAX_QUEUE]i16 = .{-1} ** StrideScratch.MAX_QUEUE;
+    var map_first: [MAX_ROUTES]i16 = @splat(-1);
+    var map_stride: [StrideScratch.MAX_QUEUE]i16 = @splat(-1);
     map_first[0] = 0;
     map_stride[0] = 0;
     r.routes[0] = out.routes[0];

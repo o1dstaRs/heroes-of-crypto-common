@@ -82,11 +82,11 @@ fn notAlreadyApplied(t: *const Unit, spell: CS, cfg: *const st.SpellConfig) bool
 pub fn canCastSpell(s: *const State, ci: u8, ti: u8, spell: CS, cfg: *const st.SpellConfig) bool {
     const caster = &s.units[ci];
     const t = &s.units[ti];
-    const b = caster.bookSpell(@intFromEnum(spell)) orelse return false;
+    const b = caster.bookSpell(@backingInt(spell)) orelse return false;
     if (!usable(caster, b, cfg)) return false;
     var found = false;
     for (caster.spells[0..caster.n_spells]) |x| {
-        if (x.spell == @intFromEnum(spell) and x.amount > 0) found = true;
+        if (x.spell == @backingInt(spell) and x.amount > 0) found = true;
     }
     if (!found) return false;
     const self_cast = ci == ti or (caster.name_id == t.name_id and caster.team == t.team);
@@ -120,7 +120,7 @@ pub fn canCastSpell(s: *const State, ci: u8, ti: u8, spell: CS, cfg: *const st.S
 }
 
 /// An aggression board of ones: getMovePath without one (every step costs 1).
-const ALL_ONES: [st.GRID][st.GRID]i16 = .{.{1} ** st.GRID} ** st.GRID;
+const ALL_ONES: [st.GRID][st.GRID]i16 = @splat(@splat(1));
 
 /// getEnemiesCellsWithinMovementRange(caster) holds `ti`'s base cell (castSpell passes it as targetCell): [] when the
 /// caster cannot move (the web lock, Paralysis, Whirlpool); else getMovePath(base, getMatrixNoUnits (unit cells read 0,
@@ -557,7 +557,7 @@ fn applyVictims(s: *State, ci: u8, element: u8, victims: *const Victims, died: *
 
 /// Unit.useSpell: every parsed Spell of that name loses a charge, and the LAST raw entry of that name goes per match.
 fn useSpell(u: *Unit, spell: CS) void {
-    const id = @intFromEnum(spell);
+    const id = @backingInt(spell);
     for (u.spells[0..u.n_spells]) |*b| {
         if (b.spell != id) continue;
         if (b.amount > 0) b.amount -= 1;
@@ -699,7 +699,7 @@ pub fn castSpellOriented(s: *State, ci: u8, spell_raw: u8, target: ?u8, cell: ?C
     // spell_not_found: no unit holds a spell outside the port (the loaders refuse it), so such a name is never found.
     if (spell_raw == st.NO_SPELL) return error.Rejected;
     const b = caster.bookSpell(spell_raw) orelse return error.Rejected;
-    const spell: CS = @enumFromInt(spell_raw);
+    const spell: CS = @fromBackingInt(@intCast(spell_raw));
     const cfg = &s.spell_cfg[spell_raw];
     if (!cfg.loaded) {
         s.overflow = true; // the recording carries no config for a spell the unit holds
@@ -765,7 +765,7 @@ fn magicAttack(s: *State, ci: u8, target: ?u8, spell: CS, cfg: *const st.SpellCo
         // useSpell: a spent Resurrection deletes its card (its charges, the re-parsed book): a second cast is not found.
         var remaining = false;
         for (caster.spells[0..caster.n_spells]) |b| {
-            if (b.spell == @intFromEnum(CS.resurrection) and b.amount > 0) remaining = true;
+            if (b.spell == @backingInt(CS.resurrection) and b.amount > 0) remaining = true;
         }
         if (!remaining) _ = abilities.deleteAbility(s, caster, .resurrection);
         engine.completeTurn(s, ci, false, false, events);

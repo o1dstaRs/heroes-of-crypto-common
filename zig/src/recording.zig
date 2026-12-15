@@ -192,7 +192,7 @@ pub fn parseAction(arena: std.mem.Allocator, ids: []const []const u8, kind: []co
         const tc = get(a, "targetCell");
         return .{ .cast_spell = .{
             .caster = try unitArg(ids, get(a, "casterId")),
-            .spell = if (spell) |sp| @intFromEnum(sp) else @import("state.zig").NO_SPELL,
+            .spell = if (spell) |sp| @backingInt(sp) else @import("state.zig").NO_SPELL,
             .target = if (tid == .string) try unitIndex(ids, tid.string) else 0,
             .has_target = tid == .string,
             .cell = if (tc == .object) cell(tc) else .{ .x = 0, .y = 0 },

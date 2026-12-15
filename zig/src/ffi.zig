@@ -6,6 +6,7 @@
 //! bad input: they return an error code (-1, or null) and `hoc_last_error(engine)` says why.
 
 const std = @import("std");
+const SpinLock = @import("spin_lock.zig").SpinLock;
 const builtin = @import("builtin");
 const build_options = @import("build_options");
 const rec = @import("recording.zig");
@@ -824,7 +825,7 @@ pub export fn hoc_rollouts(eng: ?*Engine, handle: ?*const Handle, req_json: ?[*]
     }
     e.n_records = req.pairs.len;
     const written = rollout.runRecords(&h.state, &e.scratch, &req, out, &ctl, e.records[0..req.pairs.len]) catch |err| {
-        e.stats = .{ .turns = ctl.turns, .written = 0, .stop = @intFromEnum(ctl.stop), .summon_sequence = ctl.summon_sequence, .uuid_sequence = ctl.uuid_sequence };
+        e.stats = .{ .turns = ctl.turns, .written = 0, .stop = @backingInt(ctl.stop), .summon_sequence = ctl.summon_sequence, .uuid_sequence = ctl.uuid_sequence };
         e.fail("unsupported rollout: {s}", .{switch (err) {
             error.UnsupportedPolicy => "a unit without a policy had to play, or its policy needs a pass the port lacks",
             error.UnsupportedCapacity => "a capacity of the port was exceeded (unit slots, ids, lists, chance keys, or a summon without its id parts)",
@@ -834,7 +835,7 @@ pub export fn hoc_rollouts(eng: ?*Engine, handle: ?*const Handle, req_json: ?[*]
         }});
         return -1;
     };
-    e.stats = .{ .turns = ctl.turns, .written = @intCast(written), .stop = @intFromEnum(ctl.stop), .summon_sequence = ctl.summon_sequence, .uuid_sequence = ctl.uuid_sequence };
+    e.stats = .{ .turns = ctl.turns, .written = @intCast(written), .stop = @backingInt(ctl.stop), .summon_sequence = ctl.summon_sequence, .uuid_sequence = ctl.uuid_sequence };
     return @intCast(written);
 }
 
@@ -858,7 +859,7 @@ export fn hoc_rollout_pairs(eng: ?*const Engine, out: ?[*]rollout.PairRecord, ca
 
 /// libc's `exp`, the one the learned leaves' sigmoid calls (rollout.zig, v08/util.zig): the bridge's self-test compares
 /// it with the runtime's Math.exp on a fixed table, because exact ties decide choices.
-/// Math.exp (cmath.zig: glibc's on Linux, not the bundled compiler-rt exp).
+/// Math.exp (cmath.zig: glibc's on Linux, libSystem's on macOS, not the bundled compiler-rt exp).
 const cExp = @import("cmath.zig").cExp;
 export fn hoc_exp(x: f64) f64 {
     return cExp(x);
@@ -884,34 +885,34 @@ fn parseSwitches(v: std.json.Value, ps: *const scope.PolicyScope, out: *v08util.
         const name = entry.key_ptr.*;
         const val = entry.value_ptr.*;
         if (!listed(ps.switches, name)) return std.fmt.bufPrint(buf, "unknown switch {s} for {s}", .{ name, ps.name }) catch "unknown switch";
-        inline for (std.meta.fields(v08util.Switches)) |f| {
-            if (std.mem.eql(u8, f.name, name)) {
-                if (comptime f.type == bool) {
+        inline for (@typeInfo(v08util.Switches).@"struct".field_names, @typeInfo(v08util.Switches).@"struct".field_types) |f_name, f_type| {
+            if (std.mem.eql(u8, f_name, name)) {
+                if (comptime f_type == bool) {
                     if (val != .bool) return std.fmt.bufPrint(buf, "{s} must be a boolean", .{name}) catch "a switch must be a boolean";
-                    @field(out, f.name) = val.bool;
+                    @field(out, f_name) = val.bool;
                 } else {
                     if (val != .array) return std.fmt.bufPrint(buf, "{s} must be a list of names", .{name}) catch "a set must be a list";
-                    var set: f.type = .{};
+                    var set: f_type = .{};
                     for (val.array.items) |item| {
                         if (item != .string) return std.fmt.bufPrint(buf, "{s} must be a list of names", .{name}) catch "a set must be a list";
                         var hit = false;
-                        inline for (std.meta.fields(f.type)) |g| {
-                            if (std.mem.eql(u8, g.name, item.string)) {
-                                @field(set, g.name) = true;
+                        inline for (@typeInfo(f_type).@"struct".field_names) |g_name| {
+                            if (std.mem.eql(u8, g_name, item.string)) {
+                                @field(set, g_name) = true;
                                 hit = true;
                             }
                         }
                         if (!hit) return std.fmt.bufPrint(buf, "unknown member {s} of {s}", .{ item.string, name }) catch "unknown member";
                     }
-                    @field(out, f.name) = set;
+                    @field(out, f_name) = set;
                 }
             }
         }
     }
     const production = v08util.Switches{};
-    inline for (std.meta.fields(v08util.Switches)) |f| {
-        if (!std.meta.eql(@field(out.*, f.name), @field(production, f.name)) and !listed(ps.switches_read, f.name)) {
-            return std.fmt.bufPrint(buf, "{s} is not ported (only its production value)", .{f.name}) catch "a switch is not ported";
+    inline for (@typeInfo(v08util.Switches).@"struct".field_names) |f_name| {
+        if (!std.meta.eql(@field(out.*, f_name), @field(production, f_name)) and !listed(ps.switches_read, f_name)) {
+            return std.fmt.bufPrint(buf, "{s} is not ported (only its production value)", .{f_name}) catch "a switch is not ported";
         }
     }
     return null;
@@ -930,7 +931,7 @@ const Manifest = struct {
     build_info: [:0]const u8,
 };
 
-var manifest_lock: std.Thread.Mutex = .{};
+var manifest_lock: SpinLock = .{};
 var manifest_cache: ?Manifest = null;
 
 fn targetName() []const u8 {

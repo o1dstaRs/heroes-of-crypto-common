@@ -346,7 +346,7 @@ fn creatureOpener(c: *ai.Ctx, out: *ai.Decision) bool {
             if (ai.adjacent(engine.unitCells(e).slice(), mine.slice())) return false;
         }
     }
-    const raw: u8 = @intFromEnum(spell);
+    const raw: u8 = @backingInt(spell);
     const b = u.bookSpell(raw) orelse return false;
     const cfg = &s.spell_cfg[raw];
     if (!cfg.loaded or !spells.usable(u, b, cfg)) return false;
@@ -387,7 +387,7 @@ fn spellTurn(c: *ai.Ctx, out: *ai.Decision) bool {
     var best_target: ?u8 = null;
     var best_cell: ?Cell = null;
     for (u.spells[0..u.n_spells]) |*b| {
-        const spell = std.meta.intToEnum(st.CastSpell, b.spell) catch {
+        const spell = std.enums.fromInt(st.CastSpell, b.spell) orelse {
             util.unsupported = true;
             return false;
         };

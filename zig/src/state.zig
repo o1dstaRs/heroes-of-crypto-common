@@ -221,7 +221,7 @@ pub const SpellId = enum(u8) {
 
     /// An artifact buff row or marker debuff (UnitsHolder.applyArtifacts).
     pub inline fn isArtifact(self: SpellId) bool {
-        return @intFromEnum(self) >= @intFromEnum(SpellId.veteran_helm) and @intFromEnum(self) <= @intFromEnum(SpellId.aegis_of_the_arcane);
+        return @backingInt(self) >= @backingInt(SpellId.veteran_helm) and @backingInt(self) <= @backingInt(SpellId.aegis_of_the_arcane);
     }
 
     pub fn name(self: SpellId) []const u8 {
@@ -333,7 +333,7 @@ pub const SpellId = enum(u8) {
 
     /// One of Spit Ball's seven debuffs.
     pub inline fn isSpitBall(self: SpellId) bool {
-        return @intFromEnum(self) >= @intFromEnum(SpellId.curse) and @intFromEnum(self) <= @intFromEnum(SpellId.cowardice);
+        return @backingInt(self) >= @backingInt(SpellId.curse) and @backingInt(self) <= @backingInt(SpellId.cowardice);
     }
 
     /// A batch-6a buff row adjustBaseStats reads (the four blessings, Wind Flow, the Guiding Winds row).
@@ -346,12 +346,12 @@ pub const SpellId = enum(u8) {
 
     /// An augment buff (UnitsHolder.applyAugments).
     pub inline fn isAugment(self: SpellId) bool {
-        return @intFromEnum(self) >= @intFromEnum(SpellId.armor_augment) and @intFromEnum(self) <= @intFromEnum(SpellId.empower_augment);
+        return @backingInt(self) >= @backingInt(SpellId.armor_augment) and @backingInt(self) <= @backingInt(SpellId.empower_augment);
     }
 
     pub fn fromName(n: []const u8) ?SpellId {
-        inline for (std.meta.fields(SpellId)) |f| {
-            const id: SpellId = @enumFromInt(f.value);
+        inline for (@typeInfo(SpellId).@"enum".field_values) |f_value| {
+            const id: SpellId = @fromBackingInt(@intCast(f_value));
             if (std.mem.eql(u8, n, id.name())) return id;
         }
         return null;
@@ -403,11 +403,11 @@ pub fn SpellListN(comptime cap: u8) type {
         const Self = @This();
 
         comptime {
-            std.debug.assert(@typeInfo(SpellId).@"enum".fields.len <= 128);
+            std.debug.assert(@typeInfo(SpellId).@"enum".field_names.len <= 128);
         }
 
         inline fn bit(id: SpellId) u128 {
-            return @as(u128, 1) << @as(u7, @intCast(@intFromEnum(id)));
+            return @as(u128, 1) << @as(u7, @intCast(@backingInt(id)));
         }
         pub inline fn holds(self: *const Self, id: SpellId) bool {
             // Safe builds (the tests) check the mask against the entries at every lookup.
@@ -818,15 +818,15 @@ pub const AbilityId = enum(u8) {
     };
 
     pub fn fromName(n: []const u8) ?AbilityId {
-        inline for (std.meta.fields(AbilityId)) |f| {
-            const id: AbilityId = @enumFromInt(f.value);
+        inline for (@typeInfo(AbilityId).@"enum".field_values) |f_value| {
+            const id: AbilityId = @fromBackingInt(@intCast(f_value));
             if (std.mem.eql(u8, n, id.name())) return id;
         }
         return null;
     }
 
     pub inline fn bit(self: AbilityId) AbilityMask {
-        return @as(AbilityMask, 1) << @as(u7, @intCast(@intFromEnum(self)));
+        return @as(AbilityMask, 1) << @as(u7, @intCast(@backingInt(self)));
     }
 
     /// The batch-5 cards (the shooters' and throwers').
@@ -940,8 +940,8 @@ pub const CastSpell = enum(u8) {
     }
 
     pub fn fromName(n: []const u8) ?CastSpell {
-        inline for (std.meta.fields(CastSpell)) |f| {
-            const id: CastSpell = @enumFromInt(f.value);
+        inline for (@typeInfo(CastSpell).@"enum".field_values) |f_value| {
+            const id: CastSpell = @fromBackingInt(@intCast(f_value));
             if (std.mem.eql(u8, n, id.name())) return id;
         }
         return null;
@@ -977,7 +977,7 @@ pub const CastSpell = enum(u8) {
     }
 };
 
-pub const N_CAST_SPELLS = @typeInfo(CastSpell).@"enum".fields.len;
+pub const N_CAST_SPELLS = @typeInfo(CastSpell).@"enum".field_names.len;
 /// A cast or book entry naming a spell outside CastSpell.
 pub const NO_SPELL: u8 = 0xff;
 
@@ -1246,7 +1246,7 @@ pub const Unit = struct {
     uid: u8 = 0,
     /// The unit id as 16 bytes when it is a canonical lowercase UUID (`uuid_ok`): summon ids hash their summoner's id,
     /// and Chakram breaks bearing ties by id order.
-    uuid: [16]u8 = .{0} ** 16,
+    uuid: [16]u8 = @splat(0),
     uuid_ok: bool = false,
     /// PBTypes.CreatureVals of the unit's creature (recorded `creatureId`; 0 in recordings that predate it).
     creature_id: u16,
@@ -1587,15 +1587,15 @@ pub const Fight = struct {
     /// FightProperties.vines (Vine Throw): the vined cells in Map order, and a bit per cell (bit y of vine_cells[x]).
     vines: [MAX_VINES]Vine = undefined,
     n_vines: u8 = 0,
-    vine_cells: [GRID]u16 = .{0} ** GRID,
+    vine_cells: [GRID]u16 = @splat(0),
     /// FightProperties.smokeClouds (Smoke): the smoked cells in Map order, and a bit per cell (bit y of smoke_cells[x]).
     smoke: [MAX_SMOKE]Smoke = undefined,
     n_smoke: u8 = 0,
-    smoke_cells: [GRID]u16 = .{0} ** GRID,
+    smoke_cells: [GRID]u16 = @splat(0),
     /// FightProperties.fireWalls (Fire Wall): the burning cells in Map order, and a bit per cell (bit y of fire_cells[x]).
     fire: [MAX_FIRE]FireWall = undefined,
     n_fire: u8 = 0,
-    fire_cells: [GRID]u16 = .{0} ** GRID,
+    fire_cells: [GRID]u16 = @splat(0),
 
     /// getAlreadyMadeTurnSize: the units in `made` plus the removed ones it still names.
     pub fn madeCount(self: *const Fight) u32 {
@@ -1700,7 +1700,7 @@ pub const Summons = struct {
     /// Index SPIDER: "Arachna Spider" (a level 1-3 corpse), QUEEN: "Arachna Queen" (a level-4 corpse), WOLF: "Wolf"
     /// (Summon Wolves).
     units: [N_SUMMONS]Unit,
-    present: [N_SUMMONS]bool = .{false} ** N_SUMMONS,
+    present: [N_SUMMONS]bool = @splat(false),
 
     pub const SPIDER = 0;
     pub const QUEEN = 1;
@@ -1783,9 +1783,9 @@ pub const State = struct {
     break_laps: f64,
     break_power: f64,
     /// The name ids of "Arachna Spider", "Arachna Queen" and "Wolf" (Unit.name_id of a summon).
-    summon_name_id: [N_SUMMONS]u16 = .{0xffff} ** N_SUMMONS,
+    summon_name_id: [N_SUMMONS]u16 = @splat(0xffff),
     /// The configs of the spells the battle can cast (by CastSpell), and whether any unit holds a spell entry.
-    spell_cfg: [N_CAST_SPELLS]SpellConfig = .{SpellConfig{}} ** N_CAST_SPELLS,
+    spell_cfg: [N_CAST_SPELLS]SpellConfig = @splat(SpellConfig{}),
     /// Batch-4 gates (loadScopeFlags): some unit can hold the Range Null Field aura (or carries its row), and some unit
     /// can hold Disguise (or carries a Hidden / Visible marker). They keep the ability-free path free of the scans.
     null_field: bool = false,
@@ -1807,7 +1807,7 @@ pub const State = struct {
     spit: bool = false,
     shot_hooks: bool = false,
     /// Spit Ball's debuff configs (getSpellConfig of Death / Order, recorded `spellConfigs`), by SpellId.SPIT_BALL index.
-    spit_cfg: [7]SpitConfig = .{SpitConfig{}} ** 7,
+    spit_cfg: [7]SpitConfig = @splat(SpitConfig{}),
     /// Artifacts: some unit carries an artifact row, so adjustBaseStats scans for them (artifacts.zig).
     artifacts: bool = false,
     /// The System "Made of Fire" spell (recorded `spellConfigs`): power and laps of the lava-route buff.

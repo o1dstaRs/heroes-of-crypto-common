@@ -36,7 +36,7 @@ pub fn decide(c: *ai.Ctx, out: *ai.Decision) void {
 fn routeCaster(c: *ai.Ctx, out: *ai.Decision) void {
     if (c.unit().attack_type == AT.MELEE_MAGIC) return routeMeleeMagicCaster(c, out);
     if (c.unit().attack_type != AT.MAGIC) return;
-    const summon: u8 = @intFromEnum(st.CastSpell.summon_wolves);
+    const summon: u8 = @backingInt(st.CastSpell.summon_wolves);
     var cast: ?u8 = null;
     for (out.slice()) |a| if (a == .cast_spell) {
         cast = a.cast_spell.spell;
@@ -75,7 +75,7 @@ fn routeMeleeMagicCaster(c: *ai.Ctx, out: *ai.Decision) void {
     const u = c.unit();
     var set: cand.Set = .{};
     cand.enumerate(c, out, .{ .spells_only = true }, &set);
-    const res: u8 = @intFromEnum(st.CastSpell.resurrection);
+    const res: u8 = @backingInt(st.CastSpell.resurrection);
     // ownsResurrectionCharge: the Resurrection card in the unit's abilities (Break does not matter) and a charge left.
     var burns = false;
     if (u.ability_mask & st.AbilityId.resurrection.bit() != 0) {
@@ -101,7 +101,7 @@ fn routeMeleeMagicCaster(c: *ai.Ctx, out: *ai.Decision) void {
         }
     }
     if (best) |i| return util.copyDecision(out, &set.items[i].d);
-    const wind: u8 = @intFromEnum(st.CastSpell.wind_flow);
+    const wind: u8 = @backingInt(st.CastSpell.wind_flow);
     for (set.slice()) |*k| {
         if (k.kind != .spell or k.spell != wind) continue;
         // The first Wind Flow only: when it is not worth casting, Castling is next.
@@ -128,7 +128,7 @@ fn bestCastling(c: *const ai.Ctx, set: []const cand.Candidate) ?usize {
         if (support) break;
     }
     if (!support) return null;
-    const castling: u8 = @intFromEnum(st.CastSpell.castling);
+    const castling: u8 = @backingInt(st.CastSpell.castling);
     const side = s.fight.side_oriented;
     var best: ?usize = null;
     var best_value = -std.math.inf(f64);

@@ -1356,7 +1356,7 @@ fn lightningSpin(s: *State, from_i: u8, first: Cell, is_attack: bool, active_i: 
     var local: Died = .{}; // the spin's unitIdsDied
     var morale: f64 = 0;
     var decrease: MoraleDecrease = .{};
-    var dealt_by: [st.MAX_UNITS]f64 = .{0} ** st.MAX_UNITS; // enemyIdDamageFromAttack (0: none)
+    var dealt_by: [st.MAX_UNITS]f64 = @splat(0); // enemyIdDamageFromAttack (0: none)
     for (ring.slice()) |ei| {
         const enemy = &s.units[ei];
         if (enemy.isDead()) {
@@ -1543,7 +1543,7 @@ const RAY_MEMO_SLOTS = 1 << RAY_MEMO_BITS;
 const RayMemoHit = struct { cx: i16, cy: i16, x: i16, y: i16 };
 const RayMemo = struct {
     /// 0 is an empty slot: a stored key always has a non-zero endpoint (a point ray is never stored).
-    keys: [RAY_MEMO_SLOTS]u64 = [_]u64{0} ** RAY_MEMO_SLOTS,
+    keys: [RAY_MEMO_SLOTS]u64 = @splat(0),
     lens: [RAY_MEMO_SLOTS]u8 = undefined,
     hits: [RAY_MEMO_SLOTS][64]RayMemoHit = undefined,
 };
@@ -2912,7 +2912,7 @@ fn aoeTail(s: *State, thrower_i: u8, flight: *const Flight, divisor: f64, active
     const a = aoeAbility(thrower) orelse return 0;
     var tail_died: Died = .{};
     var was_dead: Died = .{};
-    var landed: [st.MAX_UNITS]bool = .{false} ** st.MAX_UNITS;
+    var landed: [st.MAX_UNITS]bool = @splat(false);
     var morale: f64 = 0;
     var decrease: MoraleDecrease = .{};
     var max_damage: f64 = 0;

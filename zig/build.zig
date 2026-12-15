@@ -24,7 +24,7 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(exe);
 
     const run = b.addRunArtifact(exe);
-    if (b.args) |args| run.addArgs(args);
+    run.addPassthruArgs();
     b.step("run", "Run hoc-sim (parity | bench) <recording.jsonl>").dependOn(&run.step);
 
     // The bridge's shared library (zig/BRIDGE.md): zig-out/lib/libhocsim.dylib on macOS, libhocsim.so on Linux.
@@ -69,13 +69,15 @@ pub fn build(b: *std.Build) void {
 /// The common commit this zig/ tree is at (`git rev-parse HEAD`), with "-dirty" when zig/ has local changes to tracked
 /// files; "unknown" without git.
 fn gitCommonSha(b: *std.Build) []const u8 {
-    const root = b.build_root.path orelse ".";
-    const head = std.process.Child.run(.{ .allocator = b.allocator, .argv = &.{ "git", "-C", root, "rev-parse", "HEAD" } }) catch return "unknown";
-    if (head.term != .Exited or head.term.Exited != 0) return "unknown";
+    // Git state is invisible to the build cache, so a configuration that read it must not be reused.
+    b.graph.poisonCache();
+    const root = b.root.toString(b.allocator) catch return "unknown";
+    const head = std.process.run(b.allocator, b.graph.io, .{ .argv = &.{ "git", "-C", root, "rev-parse", "HEAD" } }) catch return "unknown";
+    if (!head.term.success()) return "unknown";
     const sha = std.mem.trim(u8, head.stdout, " \n\r\t");
     if (sha.len != 40) return "unknown";
-    const status = std.process.Child.run(.{ .allocator = b.allocator, .argv = &.{ "git", "-C", root, "status", "--porcelain", "--untracked-files=no", "--", "." } }) catch return "unknown";
-    if (status.term != .Exited or status.term.Exited != 0) return "unknown";
+    const status = std.process.run(b.allocator, b.graph.io, .{ .argv = &.{ "git", "-C", root, "status", "--porcelain", "--untracked-files=no", "--", "." } }) catch return "unknown";
+    if (!status.term.success()) return "unknown";
     if (std.mem.trim(u8, status.stdout, " \n\r\t").len != 0) return b.fmt("{s}-dirty", .{sha});
     return sha;
 }

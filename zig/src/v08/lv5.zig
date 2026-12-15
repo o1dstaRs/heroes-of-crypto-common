@@ -193,14 +193,14 @@ fn healerPolicy(c: *ai.Ctx, out: *ai.Decision) void {
         for (r.slot[0..r.n]) |t| {
             if (!spells.canCastSpell(s, c.ui, t, .heal, cfg)) continue;
             out.* = .{};
-            out.push(.{ .cast_spell = .{ .caster = c.ui, .spell = @intFromEnum(st.CastSpell.heal), .target = t, .has_target = true } });
+            out.push(.{ .cast_spell = .{ .caster = c.ui, .spell = @backingInt(st.CastSpell.heal), .target = t, .has_target = true } });
             return;
         }
     }
     for (out.slice()) |a| {
         if (a == .cast_spell) {
             const spell = a.cast_spell.spell;
-            if (spell == @intFromEnum(st.CastSpell.heal) or spell == @intFromEnum(st.CastSpell.mass_heal)) return;
+            if (spell == @backingInt(st.CastSpell.heal) or spell == @backingInt(st.CastSpell.mass_heal)) return;
             break;
         }
     }
@@ -218,7 +218,7 @@ fn healerPolicy(c: *ai.Ctx, out: *ai.Decision) void {
         for (r.slot[0..r.n]) |t| {
             if (!spells.canCastSpell(s, c.ui, t, .blessing, cfg)) continue;
             out.* = .{};
-            out.push(.{ .cast_spell = .{ .caster = c.ui, .spell = @intFromEnum(st.CastSpell.blessing), .target = t, .has_target = true } });
+            out.push(.{ .cast_spell = .{ .caster = c.ui, .spell = @backingInt(st.CastSpell.blessing), .target = t, .has_target = true } });
             return;
         }
     }
@@ -233,7 +233,7 @@ fn healerPolicy(c: *ai.Ctx, out: *ai.Decision) void {
     for (r.slot[0..r.n]) |t| {
         if (!spells.canCastSpell(s, c.ui, t, .spiritual_armor, armor)) continue;
         out.* = .{};
-        out.push(.{ .cast_spell = .{ .caster = c.ui, .spell = @intFromEnum(st.CastSpell.spiritual_armor), .target = t, .has_target = true } });
+        out.push(.{ .cast_spell = .{ .caster = c.ui, .spell = @backingInt(st.CastSpell.spiritual_armor), .target = t, .has_target = true } });
         return;
     }
 }

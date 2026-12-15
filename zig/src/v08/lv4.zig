@@ -58,7 +58,7 @@ pub fn decide(c: *ai.Ctx, out: *ai.Decision) void {
 
 /// The unit's first book spell `spell` that it may cast now (isSpellUsableByCaster), with its config.
 pub fn usableSpell(s: *const st.State, u: *const st.Unit, spell: st.CastSpell) ?*const st.SpellConfig {
-    const raw: u8 = @intFromEnum(spell);
+    const raw: u8 = @backingInt(spell);
     for (u.spells[0..u.n_spells]) |*b| {
         if (b.spell != raw) continue;
         const cfg = &s.spell_cfg[raw];
@@ -90,7 +90,7 @@ fn ogreSingleRiot(c: *ai.Ctx, out: *ai.Decision) bool {
     }
     if (u.buffs.len != 0 and (u.buffs.find(.riot) != null or u.buffs.find(.mass_riot) != null)) return false;
     if (allies >= 3) return false;
-    const raw: u8 = @intFromEnum(st.CastSpell.riot);
+    const raw: u8 = @backingInt(st.CastSpell.riot);
     const b = u.bookSpell(raw) orelse return false;
     const cfg = &s.spell_cfg[raw];
     if (!cfg.loaded or !(b.amount > 0) or cfg.laps <= 0 or cfg.min_stack_power > engine.getStackPower(u)) return false;
@@ -140,7 +140,7 @@ fn healerSpell(c: *ai.Ctx, out: *ai.Decision) bool {
         if (usableSpell(s, u, .mass_heal)) |cfg| {
             if (spells.canMassCastSpell(s, c.ui, .mass_heal, cfg)) {
                 out.* = .{};
-                out.push(.{ .cast_spell = .{ .caster = c.ui, .spell = @intFromEnum(st.CastSpell.mass_heal) } });
+                out.push(.{ .cast_spell = .{ .caster = c.ui, .spell = @backingInt(st.CastSpell.mass_heal) } });
                 return true;
             }
         }
@@ -150,7 +150,7 @@ fn healerSpell(c: *ai.Ctx, out: *ai.Decision) bool {
             const t = critical.slot[0];
             if (spells.canCastSpell(s, c.ui, t, .heal, cfg)) {
                 out.* = .{};
-                out.push(.{ .cast_spell = .{ .caster = c.ui, .spell = @intFromEnum(st.CastSpell.heal), .target = t, .has_target = true } });
+                out.push(.{ .cast_spell = .{ .caster = c.ui, .spell = @backingInt(st.CastSpell.heal), .target = t, .has_target = true } });
                 return true;
             }
         }
@@ -166,7 +166,7 @@ fn healerSpell(c: *ai.Ctx, out: *ai.Decision) bool {
     for (order.slot[0..order.n]) |k| {
         if (!spells.canCastSpell(s, c.ui, k, .spiritual_armor, cfg)) continue;
         out.* = .{};
-        out.push(.{ .cast_spell = .{ .caster = c.ui, .spell = @intFromEnum(st.CastSpell.spiritual_armor), .target = k, .has_target = true } });
+        out.push(.{ .cast_spell = .{ .caster = c.ui, .spell = @backingInt(st.CastSpell.spiritual_armor), .target = k, .has_target = true } });
         return true;
     }
     return false;
@@ -185,7 +185,7 @@ fn retargetHeal(c: *ai.Ctx, out: *ai.Decision) void {
         if (b.spell == cast.spell) found = true;
     }
     if (!found) return;
-    const spell = std.meta.intToEnum(st.CastSpell, cast.spell) catch return;
+    const spell = std.enums.fromInt(st.CastSpell, cast.spell) orelse return;
     const cfg = &s.spell_cfg[cast.spell];
     if (cfg.power_type != st.SpellPower.HEAL or cfg.target != st.SpellTarget.ANY_ALLY) return;
     var best: ?u8 = null;
@@ -248,7 +248,7 @@ fn trollWildRegen(c: *ai.Ctx, out: *ai.Decision) bool {
     const u = c.unit();
     if (u.target >= 0) return false;
     const spell = st.CastSpell.wild_regeneration;
-    const raw: u8 = @intFromEnum(spell);
+    const raw: u8 = @backingInt(spell);
     if (u.bookSpell(raw) == null) return false;
     const mine = engine.unitCells(u);
     const opp = engine.opposite(u.team);

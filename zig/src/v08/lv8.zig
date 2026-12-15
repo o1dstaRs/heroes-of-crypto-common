@@ -322,7 +322,7 @@ fn vinePressure(t: *const st.Unit) f64 {
 fn vineThrow(c: *ai.Ctx, in: *const ai.Decision, out: *ai.Decision) void {
     const s = c.s;
     const u = c.unit();
-    const vine: u8 = @intFromEnum(st.CastSpell.vine_throw);
+    const vine: u8 = @backingInt(st.CastSpell.vine_throw);
     if (usableBookSpell(s, u, vine) == null) return util.copyDecision(out, in);
     for (in.slice()) |a| switch (a) {
         .wait_turn, .melee_attack, .range_attack, .area_throw_attack, .cast_spell => return util.copyDecision(out, in),
@@ -419,7 +419,7 @@ fn wanderingMageSmoke(c: *ai.Ctx, in: *const ai.Decision, out: *ai.Decision) voi
     var set: cand.Set = .{};
     cand.enumerate(c, in, cand.SUPPORT, &set);
     if (incumbentGuaranteedKill(c, &set)) return util.copyDecision(out, in);
-    const smoke_raw: i16 = @intFromEnum(st.CastSpell.smoke);
+    const smoke_raw: i16 = @backingInt(st.CastSpell.smoke);
     for (set.slice(), 0..) |*cd, i| {
         if (cd.spell == smoke_raw) return take(out, &set, i);
     }
@@ -438,7 +438,7 @@ fn nightmareFireWall(c: *ai.Ctx, in: *const ai.Decision, out: *ai.Decision) void
     if (util.dominantFinishState(s, c.unit().team).active) return util.copyDecision(out, in);
     var set: cand.Set = .{};
     cand.enumerate(c, in, cand.SUPPORT, &set);
-    const fire_wall: i16 = @intFromEnum(st.CastSpell.fire_wall);
+    const fire_wall: i16 = @backingInt(st.CastSpell.fire_wall);
     for (set.slice(), 0..) |*cd, i| {
         if (cd.spell == fire_wall) return take(out, &set, i);
     }
@@ -453,7 +453,7 @@ fn blacksmithCraft(c: *ai.Ctx, in: *const ai.Decision, out: *ai.Decision) void {
     const s = c.s;
     const u = c.unit();
     if (util.creature(s, c.ui) != .blacksmith or util.battle.switches[u.team].role_release.blacksmith_craft) return util.copyDecision(out, in);
-    const craft_raw: u8 = @intFromEnum(st.CastSpell.craft);
+    const craft_raw: u8 = @backingInt(st.CastSpell.craft);
     var usable = false;
     for (u.spells[0..u.n_spells]) |*b| {
         if (b.spell == craft_raw and spells.usable(u, b, &s.spell_cfg[b.spell])) {
@@ -563,7 +563,7 @@ fn healerSustain(c: *ai.Ctx, in: *const ai.Decision, out: *ai.Decision) void {
     var set: cand.Set = .{};
     cand.enumerate(c, in, cand.SUPPORT, &set);
     if (incumbentGuaranteedKill(c, &set)) return util.copyDecision(out, in);
-    const heal_raw: u8 = @intFromEnum(st.CastSpell.heal);
+    const heal_raw: u8 = @backingInt(st.CastSpell.heal);
     const heal_power: f64 = if (bookSpellPower(s, u, heal_raw)) |cfg| cfg.power else 0;
     const raw = @floor(heal_power * @max(0, u.amount_alive) * 1 * spells.moraleMultiplier(.heal, u.attack_multiplier));
     var single: ?usize = null;
@@ -580,7 +580,7 @@ fn healerSustain(c: *ai.Ctx, in: *const ai.Decision, out: *ai.Decision) void {
         single = i;
         single_value = v;
     }
-    const bless_raw: u8 = @intFromEnum(st.CastSpell.blessing);
+    const bless_raw: u8 = @backingInt(st.CastSpell.blessing);
     const laps: f64 = @min(2, if (bookSpellPower(s, u, bless_raw)) |cfg| cfg.laps else 0);
     var bless: ?usize = null;
     var bless_value: f64 = 0;
@@ -613,7 +613,7 @@ fn healerSustain(c: *ai.Ctx, in: *const ai.Decision, out: *ai.Decision) void {
             bless_value = value;
         }
     }
-    const mass_raw: i16 = @intFromEnum(st.CastSpell.mass_heal);
+    const mass_raw: i16 = @backingInt(st.CastSpell.mass_heal);
     for (set.slice(), 0..) |*cd, i| {
         if (cd.spell != mass_raw) continue;
         const mass = massHealValue(s, c.ui);
@@ -626,7 +626,7 @@ fn healerSustain(c: *ai.Ctx, in: *const ai.Decision, out: *ai.Decision) void {
     }
     if (single) |i| return take(out, &set, i);
     // bestArmor: the first Spiritual Armor candidate with the largest cumulative max HP (x3 on a durable anchor).
-    const armor_raw: i16 = @intFromEnum(st.CastSpell.spiritual_armor);
+    const armor_raw: i16 = @backingInt(st.CastSpell.spiritual_armor);
     var armor: ?usize = null;
     var armor_value: f64 = -std.math.inf(f64);
     for (set.slice(), 0..) |*cd, i| {
@@ -649,7 +649,7 @@ fn healerSustain(c: *ai.Ctx, in: *const ai.Decision, out: *ai.Decision) void {
 /// durable anchor).
 fn massHealValue(s: *const st.State, ci: u8) struct { value: f64, recipients: usize } {
     const u = &s.units[ci];
-    const raw_id: u8 = @intFromEnum(st.CastSpell.mass_heal);
+    const raw_id: u8 = @backingInt(st.CastSpell.mass_heal);
     const power: f64 = if (bookSpellPower(s, u, raw_id)) |cfg| cfg.power else 0;
     const raw = @floor(power * @max(0, u.amount_alive) * 1 * spells.moraleMultiplier(.mass_heal, u.attack_multiplier));
     var value: f64 = 0;
@@ -673,7 +673,7 @@ fn bestWardSpell(set: *const cand.Set) ?usize {
         if (c.kind != .spell) continue;
         if (best) |b| {
             const bb = &set.items[b];
-            const name_order = std.mem.order(u8, @as(st.CastSpell, @enumFromInt(@as(u8, @intCast(c.spell)))).name(), @as(st.CastSpell, @enumFromInt(@as(u8, @intCast(bb.spell)))).name());
+            const name_order = std.mem.order(u8, @as(st.CastSpell, @fromBackingInt(@intCast(@as(u8, @intCast(c.spell))))).name(), @as(st.CastSpell, @fromBackingInt(@intCast(@as(u8, @intCast(bb.spell))))).name());
             if (c.ek > bb.ek or (c.ek == bb.ek and (c.ed > bb.ed or (c.ed == bb.ed and name_order == .lt)))) best = i;
         } else best = i;
     }
@@ -792,7 +792,7 @@ fn deliveryPrecedes(l: *const Delivery, r: *const Delivery) bool {
 fn targetPressure(s: *const st.State, actor: u8, set: *const cand.Set, ok: *bool) ?usize {
     _ = ok;
     const team = s.units[actor].team;
-    var by_target: [st.MAX_UNITS]i32 = .{-1} ** st.MAX_UNITS;
+    var by_target: [st.MAX_UNITS]i32 = @splat(-1);
     var nt: usize = 0;
     var deliveries: [st.MAX_UNITS]Delivery = undefined;
     for (set.slice(), 0..) |*c, i| {
@@ -1257,7 +1257,7 @@ fn wardProtector(s: *const st.State, ui: u8) ?u8 {
 fn destinationCells(s: *const st.State, ui: u8, actions: []const rec.Action, buf: *engine.Cells) []const rec.Cell {
     const u = &s.units[ui];
     var i = actions.len;
-    const castling: u8 = @intFromEnum(st.CastSpell.castling);
+    const castling: u8 = @backingInt(st.CastSpell.castling);
     while (i > 0) {
         i -= 1;
         switch (actions[i]) {

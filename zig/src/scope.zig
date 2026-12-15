@@ -260,13 +260,13 @@ pub fn listed(list: []const st.SpellId, id: st.SpellId) bool {
 pub fn spellIdsWhere(comptime pred: anytype) []const st.SpellId {
     comptime {
         var n: usize = 0;
-        for (std.meta.fields(st.SpellId)) |f| {
-            if (pred(@as(st.SpellId, @enumFromInt(f.value)))) n += 1;
+        for (@typeInfo(st.SpellId).@"enum".field_values) |f_value| {
+            if (pred(@as(st.SpellId, @fromBackingInt(@intCast(f_value))))) n += 1;
         }
         var ids: [n]st.SpellId = undefined;
         var k: usize = 0;
-        for (std.meta.fields(st.SpellId)) |f| {
-            const id: st.SpellId = @enumFromInt(f.value);
+        for (@typeInfo(st.SpellId).@"enum".field_values) |f_value| {
+            const id: st.SpellId = @fromBackingInt(@intCast(f_value));
             if (pred(id)) {
                 ids[k] = id;
                 k += 1;
@@ -303,8 +303,8 @@ pub fn writeStrings(w: *std.Io.Writer, items: []const []const u8) !void {
 fn writeEnumNames(w: *std.Io.Writer, comptime E: type, mask: ?st.AbilityMask) !void {
     try w.writeByte('[');
     var first = true;
-    inline for (std.meta.fields(E)) |f| {
-        const id: E = @enumFromInt(f.value);
+    inline for (@typeInfo(E).@"enum".field_values) |f_value| {
+        const id: E = @fromBackingInt(@intCast(f_value));
         const keep = if (mask) |m| (if (E == st.AbilityId) id.bit() & m != 0 else true) else true;
         if (keep) {
             if (!first) try w.writeByte(',');
@@ -319,8 +319,8 @@ fn writeEnumNames(w: *std.Io.Writer, comptime E: type, mask: ?st.AbilityMask) !v
 fn writeSpellIds(w: *std.Io.Writer, comptime pred: fn (st.SpellId) bool) !void {
     try w.writeByte('[');
     var first = true;
-    inline for (std.meta.fields(st.SpellId)) |f| {
-        const id: st.SpellId = @enumFromInt(f.value);
+    inline for (@typeInfo(st.SpellId).@"enum".field_values) |f_value| {
+        const id: st.SpellId = @fromBackingInt(@intCast(f_value));
         if (pred(id)) {
             if (!first) try w.writeByte(',');
             first = false;
@@ -347,8 +347,8 @@ fn writeArtifactIds(w: *std.Io.Writer, tier: usize) !void {
 fn writeAuraEffects(w: *std.Io.Writer) !void {
     try w.writeByte('[');
     var first = true;
-    inline for (std.meta.fields(st.SpellId)) |f| {
-        const id: st.SpellId = @enumFromInt(f.value);
+    inline for (@typeInfo(st.SpellId).@"enum".field_values) |f_value| {
+        const id: st.SpellId = @fromBackingInt(@intCast(f_value));
         const n = id.name();
         if (std.mem.endsWith(u8, n, " Aura") and rowLoaded(id)) {
             if (!first) try w.writeByte(',');
@@ -526,14 +526,14 @@ test "the manifest names the loader's tables and hashes stably" {
     const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, text, .{});
     defer parsed.deinit();
     const loader = parsed.value.object.get("loader").?;
-    try std.testing.expectEqual(@as(usize, std.meta.fields(st.AbilityId).len - @popCount(REFUSED_ABILITIES)), loader.object.get("abilities").?.array.items.len);
-    try std.testing.expectEqual(@as(usize, std.meta.fields(st.SpellId).len - REFUSED_ROWS.len), loader.object.get("applied").?.array.items.len);
+    try std.testing.expectEqual(@as(usize, @typeInfo(st.AbilityId).@"enum".field_names.len - @popCount(REFUSED_ABILITIES)), loader.object.get("abilities").?.array.items.len);
+    try std.testing.expectEqual(@as(usize, @typeInfo(st.SpellId).@"enum".field_names.len - REFUSED_ROWS.len), loader.object.get("applied").?.array.items.len);
     var flesh_shield = false;
     for (loader.object.get("auraEffects").?.array.items) |n| flesh_shield = flesh_shield or std.mem.eql(u8, n.string, "Flesh Shield");
     try std.testing.expect(flesh_shield);
     // Every batch-6b card is listed exactly when the loader takes it (CHECKED_6B), and a refused row's aura is left out.
-    inline for (std.meta.fields(st.AbilityId)) |f| {
-        const id: st.AbilityId = @enumFromInt(f.value);
+    inline for (@typeInfo(st.AbilityId).@"enum".field_values) |f_value| {
+        const id: st.AbilityId = @fromBackingInt(@intCast(f_value));
         if (id.bit() & st.AbilityId.BATCH6B_MASK != 0) {
             var listed_card = false;
             for (loader.object.get("abilities").?.array.items) |n| listed_card = listed_card or std.mem.eql(u8, n.string, id.name());
@@ -591,7 +591,6 @@ test "no artifact id past MAX_ARTIFACT_ID is supported (the manifest lists them 
 test "artifactRowBuff / artifactRowDebuff are the rows State.artifacts turns on for" {
     // The self-test fixture's root (no artifact rows), each SpellId in turn on one unit as a buff and as a debuff.
     const snapshot = @import("snapshot.zig");
-    const engine = @import("engine.zig");
     const a = std.testing.allocator;
     const parsed = try std.json.parseFromSlice(std.json.Value, a, @embedFile("selftest/state.json"), .{});
     defer parsed.deinit();
@@ -606,18 +605,21 @@ test "artifactRowBuff / artifactRowDebuff are the rows State.artifacts turns on 
     const configs = parsed.value.object.get("configs").?;
     const s = try a.create(st.State);
     defer a.destroy(s);
-    const ui = root.holder[0];
-    inline for (std.meta.fields(st.SpellId)) |f| {
-        const id: st.SpellId = @enumFromInt(f.value);
-        inline for (.{ false, true }) |debuff| {
-            s.* = root.*;
-            const row = st.AppliedSpell{ .id = id, .laps = 3, .power = 1 };
-            if (debuff) s.units[ui].debuffs.push(row) else s.units[ui].buffs.push(row);
-            // The flag is set while the units are scanned; a config the root lacks fails only afterwards.
-            engine.loadScopeFlags(s, configs) catch {};
-            const want = if (debuff) artifactRowDebuff(id) else artifactRowBuff(id);
-            if (s.artifacts != want) std.debug.print("{s} ({s}): State.artifacts {s}, scope {s}\n", .{ id.name(), if (debuff) "debuff" else "buff", if (s.artifacts) "on" else "off", if (want) "on" else "off" });
-            try std.testing.expectEqual(want, s.artifacts);
-        }
+    inline for (@typeInfo(st.SpellId).@"enum".field_values) |f_value| {
+        for ([_]bool{ false, true }) |debuff| try expectArtifactRow(s, root, configs, @fromBackingInt(@intCast(f_value)), debuff);
     }
+}
+
+/// One row of the test above. A function of its own, so the 89 KB State copy has one stack slot, not one per unrolled row.
+fn expectArtifactRow(s: *st.State, root: *const st.State, configs: std.json.Value, id: st.SpellId, debuff: bool) !void {
+    const engine = @import("engine.zig");
+    const ui = root.holder[0];
+    s.* = root.*;
+    const row = st.AppliedSpell{ .id = id, .laps = 3, .power = 1 };
+    if (debuff) s.units[ui].debuffs.push(row) else s.units[ui].buffs.push(row);
+    // The flag is set while the units are scanned; a config the root lacks fails only afterwards.
+    engine.loadScopeFlags(s, configs) catch {};
+    const want = if (debuff) artifactRowDebuff(id) else artifactRowBuff(id);
+    if (s.artifacts != want) std.debug.print("{s} ({s}): State.artifacts {s}, scope {s}\n", .{ id.name(), if (debuff) "debuff" else "buff", if (s.artifacts) "on" else "off", if (want) "on" else "off" });
+    try std.testing.expectEqual(want, s.artifacts);
 }

@@ -308,7 +308,7 @@ pub fn load(root: Value, ids: []const []const u8, harness: Harness, why: *Why) E
     s.n_aura_defs = 0;
     s.overflow = false;
     s.summons = null;
-    s.spell_cfg = .{st.SpellConfig{}} ** st.N_CAST_SPELLS;
+    s.spell_cfg = @splat(st.SpellConfig{});
     engine.loadSpellConfigs(&s, get(configs, "spellConfigs"));
     for (&s.setup, 0..) |*row, t| row.* = engine.loadTeamSetup(root, @intCast(t));
     for (s.units[0..s.n_units], 0..) |*u, i| {
@@ -390,7 +390,7 @@ pub fn load(root: Value, ids: []const []const u8, harness: Harness, why: *Why) E
     // ---- AI target memory and the damage-statistic laps ----
     // A remembered unit that left the battle matches no enemy again (findTarget looks it up among the living), and a
     // removed attacker never decides: such entries are dropped.
-    s.ai_prev_target = .{-1} ** st.MAX_UNITS;
+    s.ai_prev_target = @splat(-1);
     for (try items(get(root, "aiTargetMemory"), why, "aiTargetMemory")) |e| {
         if (e != .array or e.array.items.len != 2) return why.malformed("aiTargetMemory entry", .{});
         const a = (try slotOfId(&s, ids, try string(e.array.items[0], why, "aiTargetMemory"), why, "aiTargetMemory")) orelse continue;
@@ -496,9 +496,9 @@ fn loadBook(s: *State, u: *Unit, fields: Value, props: Value, why: *Why) Error!v
         if (faction == .integer) {
             prefix = scope.spellFactionPrefix(faction.integer) orelse return why.unsupported("spell {s} of faction {d}", .{ name, faction.integer });
         }
-        u.spells[u.n_spells] = .{ .spell = @intFromEnum(spell), .prefix = prefix, .amount = amount };
+        u.spells[u.n_spells] = .{ .spell = @backingInt(spell), .prefix = prefix, .amount = amount };
         u.n_spells += 1;
-        if (!s.spell_cfg[@intFromEnum(spell)].loaded and sp == .object) s.spell_cfg[@intFromEnum(spell)] = engine.spellConfigOf(sp);
+        if (!s.spell_cfg[@backingInt(spell)].loaded and sp == .object) s.spell_cfg[@backingInt(spell)] = engine.spellConfigOf(sp);
     }
 }
 
@@ -878,7 +878,7 @@ fn loadGrid(s: *State, grid: Value, fight: Value, ids: []const []const u8, why: 
 
     // The terrain cells terrain.load would stamp: lava (undried LAVA_CENTER), the uncleared classic mountains and the
     // standing stones (BLOCK_CENTER).
-    var expect: [st.GRID][st.GRID]u8 = .{.{st.EMPTY} ** st.GRID} ** st.GRID;
+    var expect: [st.GRID][st.GRID]u8 = @splat(@splat(st.EMPTY));
     if (gt == GT.LAVA_CENTER and !t.cleaned_up_center) {
         for (6..10) |x| for (6..10) |y| {
             expect[x][y] = st.LAVA;
@@ -1078,7 +1078,7 @@ fn loadFight(s: *State, fight: Value, root: Value, ids: []const []const u8, why:
             f.n_vines += 1;
             f.vine_cells[@intCast(c.x)] |= @as(u16, 1) << @intCast(c.y);
         }
-        if (f.n_vines != 0 and !s.spell_cfg[@intFromEnum(st.CastSpell.vine_throw)].loaded) return why.malformed("vines without the Vine Throw config", .{});
+        if (f.n_vines != 0 and !s.spell_cfg[@backingInt(st.CastSpell.vine_throw)].loaded) return why.malformed("vines without the Vine Throw config", .{});
     }
     // The teams' artifacts (Map team -> id): ids the port plays (scope.artifactSupported: artifacts.supportedT1/T2) or
     // refused by number.
@@ -1101,7 +1101,7 @@ fn loadFight(s: *State, fight: Value, root: Value, ids: []const []const u8, why:
     f.hourglass_set = try turnSet(s, get(fight, "alreadyHourglass"), ids, &f.removed_hourglass, why, "alreadyHourglass");
     f.replied = try turnSet(s, get(fight, "alreadyRepliedAttack"), ids, &f.removed_replied, why, "alreadyRepliedAttack");
     // alreadyMadeTurnByTeam is not modelled apart: it must be `made` split by team (compared as uid sets).
-    var made_uids: [st.MAX_UIDS + 1]bool = .{false} ** (st.MAX_UIDS + 1);
+    var made_uids: [st.MAX_UIDS + 1]bool = @splat(false);
     var made_n: usize = 0;
     for (try items(get(fight, "alreadyMadeTurn"), why, "alreadyMadeTurn")) |e| {
         const uid = try unitIndexOf(ids, try string(e, why, "alreadyMadeTurn"), why, "alreadyMadeTurn");

@@ -157,9 +157,9 @@ pub const V01_SCOPE = scope.PolicyScope{
 
 /// Every switch of the v0.8 rollout policy (v08/util.zig Switches), in declaration order.
 pub const SWITCH_NAMES = blk: {
-    const fields = std.meta.fields(v08util.Switches);
+    const fields = @typeInfo(v08util.Switches).@"struct".field_names;
     var names: [fields.len][]const u8 = undefined;
-    for (fields, 0..) |f, i| names[i] = f.name;
+    for (fields, 0..) |name, i| names[i] = name;
     const out = names;
     break :blk out;
 };
@@ -170,7 +170,7 @@ pub const SWITCHES_READ = [_][]const u8{ "decoy_aware", "mage_damage_kill_priori
 
 fn v08Castable(spell: u8) bool {
     for (V08_SCOPE.castable.?) |c| {
-        if (@intFromEnum(c) == spell) return true;
+        if (@backingInt(c) == spell) return true;
     }
     return false;
 }
@@ -423,7 +423,8 @@ pub const Error = error{
 
 /// CLOCK_MONOTONIC in nanoseconds (the clock of every deadline the bridge takes).
 pub fn nowNs() u64 {
-    const ts = std.posix.clock_gettime(std.posix.CLOCK.MONOTONIC) catch return 0;
+    var ts: std.c.timespec = undefined;
+    if (std.c.clock_gettime(std.c.CLOCK.MONOTONIC, &ts) != 0) return 0;
     return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
 }
 
@@ -733,7 +734,7 @@ fn recoverNoopTurn(s: *State, ui: u8, sim: *Sim) void {
     if (!advanced and !sim.finished and s.active == ui) _ = sim.apply(s, .{ .defend_turn = .{ .unit = ui } });
 }
 
-/// Math.exp (cmath.zig: glibc's on Linux, not the bundled compiler-rt exp).
+/// Math.exp (cmath.zig: glibc's on Linux, libSystem's on macOS, not the bundled compiler-rt exp).
 const cExp = @import("cmath.zig").cExp;
 
 /// DEFAULT_V07_VALUE_WEIGHTS (src/simulation/v0_7_value_weights.ts), the 20-feature LiveTwin leaf.
@@ -1057,7 +1058,7 @@ pub const SummonIds = struct {
         const self: *SummonIds = @ptrCast(@alignCast(ctx));
         while (self.first + self.ids.items.len < s.next_uid) {
             const uid = self.first + self.ids.items.len;
-            var text: [36]u8 = .{'?'} ** 36;
+            var text: [36]u8 = @splat('?');
             for (s.holderOrder()) |i| {
                 if (s.units[i].uid == uid) _ = @import("uuid.zig").format(&s.units[i].uuid, &text);
             }
@@ -1086,7 +1087,7 @@ pub fn playHooked(s: *State, max_laps: i32, decide: PlayDecideFn, hook: ?StepHoo
     var obs = PlayObserver{ .result = &result, .hook = hook };
     const observer: ai.Observer = .{ .ctx = &obs, .step = PlayObserver.step };
     const end = if (s.fight.started) ai.continueMatchWith(s, max_laps, observer, decide) else ai.playMatchWith(s, max_laps, observer, decide);
-    result.end = @intFromEnum(end);
+    result.end = @backingInt(end);
     result.lap = s.fight.lap;
     result.rng = s.rng.state;
     return result;
@@ -1115,9 +1116,9 @@ test "v08Scope takes the Nightmare's boards (Fire Wall, burning cells, Time Deni
     s.* = root.*;
     const u = &s.units[ui];
     for ([_]st.CastSpell{ .fire_wall, .empower }) |spell| {
-        u.book[u.n_book] = .{ .spell = @intFromEnum(spell), .prefix = chaos };
+        u.book[u.n_book] = .{ .spell = @backingInt(spell), .prefix = chaos };
         u.n_book += 1;
-        u.spells[u.n_spells] = .{ .spell = @intFromEnum(spell), .prefix = chaos, .amount = 1 };
+        u.spells[u.n_spells] = .{ .spell = @backingInt(spell), .prefix = chaos, .amount = 1 };
         u.n_spells += 1;
     }
     u.ability_mask |= st.AbilityId.time_denial.bit();

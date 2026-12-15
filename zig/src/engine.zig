@@ -5,6 +5,7 @@
 //! grids, classic or side-oriented (terrain.zig). See zig/README.md.
 
 const std = @import("std");
+const SpinLock = @import("spin_lock.zig").SpinLock;
 const rec = @import("recording.zig");
 const st = @import("state.zig");
 const js = @import("jsnum.zig");
@@ -202,11 +203,11 @@ inline fn setOcc(s: *State, c: Cell, v: u8) void {
 /// stampAggrRing: the on-board 8-neighbourhood ring around the footprint, each ring cell once.
 pub fn stampAggrRing(s: *State, team: u8, footprint: []const Cell, d: i16) void {
     if (footprint.len == 0 or team == 0) return;
-    var in_fp: [st.GRID]u16 = .{0} ** st.GRID;
+    var in_fp: [st.GRID]u16 = @splat(0);
     for (footprint) |c| {
         if (cellWithinGrid(c)) in_fp[@intCast(c.x)] |= @as(u16, 1) << @intCast(c.y);
     }
-    var seen: [st.GRID]u16 = .{0} ** st.GRID;
+    var seen: [st.GRID]u16 = @splat(0);
     for (footprint) |c| {
         var dx: i32 = -1;
         while (dx <= 1) : (dx += 1) {
@@ -870,7 +871,7 @@ noinline fn b6Steps(u: *Unit, host: ?f64, steps_multiplier: f64) void {
 /// getSpellConfig("System", "Wind Flow").power (recorded `spellConfigs`); a carrier without the config is a capacity of
 /// the port (the slow cannot be followed).
 fn windFlowPower(s: *State) f64 {
-    const cfg = &s.spell_cfg[@intFromEnum(st.CastSpell.wind_flow)];
+    const cfg = &s.spell_cfg[@backingInt(st.CastSpell.wind_flow)];
     if (!cfg.loaded) {
         s.overflow = true;
         return 0;
@@ -1043,7 +1044,7 @@ pub fn crusade(u: *Unit, cells: usize) void {
 pub fn canSelfResurrect(u: *const Unit) bool {
     if (!u.has(.resurrection)) return false;
     for (u.spells[0..u.n_spells]) |b| {
-        if (b.spell == @intFromEnum(st.CastSpell.resurrection) and b.amount > 0) return true;
+        if (b.spell == @backingInt(st.CastSpell.resurrection) and b.amount > 0) return true;
     }
     return false;
 }
@@ -1878,7 +1879,7 @@ pub fn burningCellsEntered(s: *const State, ui: u8, start: []const Cell, route: 
     const f = &s.fight;
     if (f.n_fire == 0) return;
     const u = &s.units[ui];
-    var seen: [st.GRID]u16 = .{0} ** st.GRID;
+    var seen: [st.GRID]u16 = @splat(0);
     const Mark = struct {
         fn take(fs: *const st.Fight, sn: *[st.GRID]u16, o: *Swept, c: Cell) void {
             if (!cellWithinGrid(c)) return;
@@ -2027,7 +2028,7 @@ pub fn snareOnVineArrival(s: *State, ui: u8, cells: []const Cell) void {
         }
     }
     if (!snared) return;
-    const cfg = &s.spell_cfg[@intFromEnum(st.CastSpell.vine_throw)];
+    const cfg = &s.spell_cfg[@backingInt(st.CastSpell.vine_throw)];
     if (!cfg.loaded) {
         s.overflow = true; // the recording carries no Vine Throw config
         return;
@@ -2183,7 +2184,7 @@ fn minusLapDuplicates(s: *State, list: anytype) void {
     var i: usize = 0;
     while (i < list.len) {
         const id = list.items[i].id;
-        const bit = @as(u256, 1) << @intFromEnum(id);
+        const bit = @as(u256, 1) << @backingInt(id);
         if (done & bit != 0) {
             i += 1;
             continue;
@@ -2920,7 +2921,7 @@ pub fn loadScopeFlags(s: *State, init: std.json.Value) !void {
     s.gaze = false;
     s.spit = false;
     s.shot_hooks = false;
-    s.spit_cfg = .{st.SpitConfig{}} ** 7;
+    s.spit_cfg = @splat(st.SpitConfig{});
     s.b6_hooks = false;
     s.war_anger = false;
     s.hamstring = false;
@@ -2958,7 +2959,7 @@ pub fn loadScopeFlags(s: *State, init: std.json.Value) !void {
     // The batch-6a cards whose rows adjustBaseStats reads (the blessings, Wind Flow, Guiding Winds, Hamstring).
     const b6_mask = AB.arrows_wingshield_blessing.bit() | AB.angelic_host_blessing.bit() | AB.tie_up_the_horses_blessing.bit() | AB.wolf_trail_blessing.bit() |
         AB.wind_flow.bit() | AB.guiding_winds_aura.bit() | AB.hamstring.bit();
-    var templates: [st.N_SUMMONS]?*const Unit = .{null} ** st.N_SUMMONS;
+    var templates: [st.N_SUMMONS]?*const Unit = @splat(null);
     if (s.summons) |sm| {
         for (0..st.N_SUMMONS) |k| {
             if (sm.present[k]) templates[k] = &sm.units[k];
@@ -3020,7 +3021,7 @@ pub fn loadScopeFlags(s: *State, init: std.json.Value) !void {
         // A template's aura links hold SpellId values (loadSummons): only the battle's units index aura_defs.
         const aura_def = struct {
             fn poison(state: *const State, template: bool, d: u8) bool {
-                if (template) return d == @intFromEnum(st.SpellId.venom_cloud_aura);
+                if (template) return d == @backingInt(st.SpellId.venom_cloud_aura);
                 return state.aura_defs[d].power_type == st.PowerType.POISON_ON_HIT;
             }
         };
@@ -3074,11 +3075,11 @@ pub fn loadScopeFlags(s: *State, init: std.json.Value) !void {
         // Spells move only with Predatory Assimilation, so the board's books cover every later holder.
         if (u.n_book != 0 or u.n_spells != 0) s.spell_hooks = true;
         for (u.spells[0..u.n_spells]) |b| {
-            if (b.spell == @intFromEnum(st.CastSpell.fireforged_sword)) s.swords = true;
+            if (b.spell == @backingInt(st.CastSpell.fireforged_sword)) s.swords = true;
             // A spent Craft lingers in the parsed book at 0 (its raw entry is gone, and with it the recorded configs).
-            if (b.spell == @intFromEnum(st.CastSpell.craft) and b.amount > 0) crafts = true;
-            if (b.spell == @intFromEnum(st.CastSpell.armor_rune) or b.spell == @intFromEnum(st.CastSpell.weapon_rune)) s.runes = true;
-            if (b.spell == @intFromEnum(st.CastSpell.helping_hand)) s.helping_hand = true;
+            if (b.spell == @backingInt(st.CastSpell.craft) and b.amount > 0) crafts = true;
+            if (b.spell == @backingInt(st.CastSpell.armor_rune) or b.spell == @backingInt(st.CastSpell.weapon_rune)) s.runes = true;
+            if (b.spell == @backingInt(st.CastSpell.helping_hand)) s.helping_hand = true;
         }
         if (u.effects.find(.poison) != null) poisons = true;
     }
@@ -3236,7 +3237,7 @@ pub fn parseBookEntry(entry: []const u8) !st.BookEntry {
         unsupported_name = entry;
         return error.UnsupportedSpellEntry;
     };
-    return .{ .spell = @intFromEnum(spell), .prefix = prefix };
+    return .{ .spell = @backingInt(spell), .prefix = prefix };
 }
 
 /// unitProperties.spells as the unit's raw entries, then parseSpells.
@@ -3306,7 +3307,7 @@ pub fn loadSpellConfigs(s: *State, cfgs: std.json.Value) void {
     while (it.next()) |e| {
         const spell = st.CastSpell.fromName(e.key_ptr.*) orelse continue;
         if (e.value_ptr.* != .object) continue;
-        s.spell_cfg[@intFromEnum(spell)] = spellConfigOf(e.value_ptr.*);
+        s.spell_cfg[@backingInt(spell)] = spellConfigOf(e.value_ptr.*);
     }
 }
 
@@ -3416,7 +3417,7 @@ fn unitFromRecord(u: std.json.Value, name_id: u16) Unit {
 /// Interned summon templates (zig/parity/record.ts `init.summonTemplates`, state_export.ts `configs.summonTemplates`):
 /// one immutable copy per distinct template text, shared by every State that points at it (process lifetime). Their
 /// auras and abilities' aura links hold SpellId values (the defs are interned per battle: spawnInfested maps them).
-var summons_lock: std.Thread.Mutex = .{};
+var summons_lock: SpinLock = .{};
 var summons_registry: std.ArrayList(struct { text: []u8, summons: *st.Summons }) = .empty;
 
 /// The summon templates of `cfg` (an object with "Arachna Spider" / "Arachna Queen" entries, configs alongside in
@@ -3438,9 +3439,9 @@ pub fn loadSummons(init: std.json.Value, cfg: std.json.Value, s: *State) !?*cons
         try loadAuras(init, props, s, &u);
         // Template form: aura links as SpellId values.
         for (u.abilities[0..u.n_abilities]) |*a| {
-            if (a.aura != st.NO_AURA) a.aura = @intFromEnum(s.aura_defs[a.aura].buff);
+            if (a.aura != st.NO_AURA) a.aura = @backingInt(s.aura_defs[a.aura].buff);
         }
-        for (u.auras[0..u.n_auras]) |*d| d.* = @intFromEnum(s.aura_defs[d.*].buff);
+        for (u.auras[0..u.n_auras]) |*d| d.* = @backingInt(s.aura_defs[d.*].buff);
         sm.units[k] = u;
         sm.present[k] = true;
     }
@@ -3483,7 +3484,7 @@ pub fn initState(init: std.json.Value, ids: []const []const u8) !st.State {
     s.server_unverified = 0;
     s.zero_lap = -1;
     s.n_holder = 0;
-    s.spell_cfg = .{st.SpellConfig{}} ** st.N_CAST_SPELLS;
+    s.spell_cfg = @splat(st.SpellConfig{});
     loadSpellConfigs(&s, rec.get(init, "spellConfigs"));
     const units = rec.get(init, "units").array.items;
     if (units.len > st.MAX_UNITS) return error.TooManyUnits;
@@ -3585,7 +3586,7 @@ pub fn initState(init: std.json.Value, ids: []const []const u8) !st.State {
     }
     s.rng = Rng.init(0);
     s.active = -1;
-    s.ai_prev_target = .{-1} ** st.MAX_UNITS;
+    s.ai_prev_target = @splat(-1);
     s.damage_lap = -1;
     return s;
 }
@@ -3727,7 +3728,7 @@ pub fn addSummon(s: *State, template: Unit, which: usize, summoner: *const Kille
 /// The aura def of a template aura (a SpellId value) in this battle.
 fn auraDefFor(s: *const State, buff: u8) u8 {
     for (s.aura_defs[0..s.n_aura_defs], 0..) |d, k| {
-        if (@intFromEnum(d.buff) == buff) return @intCast(k);
+        if (@backingInt(d.buff) == buff) return @intCast(k);
     }
     return 0;
 }

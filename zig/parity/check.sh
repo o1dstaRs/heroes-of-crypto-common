@@ -7,7 +7,7 @@
 #
 #   zig/parity/check.sh [games=200] [firstSeed=<random>]
 #
-# Run from the common package root. Needs bun and zig 0.15.
+# Run from the common package root. Needs bun and Zig 0.17.1.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

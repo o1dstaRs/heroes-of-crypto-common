@@ -75,7 +75,7 @@ pub const Ctx = struct {
     /// when a layer-one route weighs 0: a vine strider's free road. Set from `catalog_decisions` by initCtxInto.
     elide_melee_layers: bool = false,
     /// isFreeAt for the melee layers: on the board and empty, or one of the attacker's own cells. Bit y of free[x].
-    free: [st.GRID]u16 = .{0} ** st.GRID,
+    free: [st.GRID]u16 = @splat(0),
 
     pub fn initFree(self: *Ctx) void {
         const body = engine.unitCells(self.unit());
@@ -1722,7 +1722,7 @@ test "projectPostMove: a walk's Fire Wall cells, by the body's swept footprint (
     try std.testing.expectEqual(@as(f64, 100), p.cumulative_hp);
     // No burning cell: the stack as it stands.
     s.fight.n_fire = 0;
-    s.fight.fire_cells = .{0} ** st.GRID;
+    s.fight.fire_cells = @splat(0);
     p = projectPostMove(&s, 0, &route, landing.slice(), false);
     try std.testing.expectEqual(engine.cumulativeHp(u), p.cumulative_hp);
 }
