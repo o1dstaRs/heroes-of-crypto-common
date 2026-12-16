@@ -9,7 +9,7 @@
  * -----------------------------------------------------------------------------
  */
 
-import { a19CounterDraftGateOpen, a19CounterDraftScore } from "./a19_counter_draft";
+import { a19CounterDraftGateOpen, a19CounterDraftScore, a19CounterScorer } from "./a19_counter_draft";
 import { creatureInfo } from "./creature_score";
 
 /**
@@ -47,6 +47,8 @@ export interface IA19ClosingPickInput {
     bannedCreatureIds?: readonly number[];
     /** Stable per decision: `${gameId}:${team}`. Seeds the matchup model's read samples. */
     seed: string;
+    /** The counter model to score with ("v1", "v2" or "v5"); absent: the process's counter model. */
+    counterModel?: string;
 }
 
 /** The synergy bonus of adding `id` to an army of `own` creatures. */
@@ -75,8 +77,9 @@ export function a19ClosingPickCreature(input: IA19ClosingPickInput): number | un
     for (const level of [1, 2, 3, 4])
         for (let k = (have[level] ?? 0) + (level === input.level ? 1 : 0); k < QUOTA[level]; k++) future.push(level);
     const banned = new Set<number>(input.bannedCreatureIds ?? []);
+    const scorer = a19CounterScorer(input.counterModel);
     const score = (id: number): number =>
-        a19CounterDraftScore([...own, id], seen, banned, future, `${input.seed}:${LEVEL}:${id}`) +
+        a19CounterDraftScore([...own, id], seen, banned, future, `${input.seed}:${LEVEL}:${id}`, scorer) +
         a19ClosingPickSynergyBonus(own, id);
     const currentScore = score(input.current);
     let best: number | undefined;

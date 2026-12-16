@@ -612,6 +612,7 @@ describe("v0.8+A19 production profile", () => {
             "counter-draft",
             "counter-draft-model",
             "counter-draft-model-v2",
+            "counter-draft-model-v5",
             "lava-map-artifact",
             "valkyrie-striker",
             "carrier-cohesion",

@@ -124,6 +124,7 @@ describe("tournament entrant-A research strategy profile", () => {
             "counter-draft",
             "counter-draft-model",
             "counter-draft-model-v2",
+            "counter-draft-model-v5",
             "lava-map-artifact",
             "valkyrie-striker",
             "carrier-cohesion",

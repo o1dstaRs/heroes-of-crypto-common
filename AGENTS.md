@@ -3,7 +3,7 @@
 ## AI status
 
 The server's [AI strategy status](../../../heroes-of-crypto-server/docs/ai_strategy_status.md) is the only place that
-names the current default profile (v57 on December 11, 2026). New experiments compare against that default; frozen
+names the current default profile (v59 on December 16, 2026). New experiments compare against that default; frozen
 studies keep their registered comparator. Registered results, including failed gates, are never waived, re-run or
 relabelled. Labels for screens and confirmations must be new: grep `docs/` here and the server's `docs/` before naming
 one. Each adoption and closed study recorded here up to profile v40, with the owner's words and every failed gate, is in

@@ -948,8 +948,9 @@ export const V08_A19_SOURCE_LEDGER = Object.freeze([
     Object.freeze({
         role: "counter-draft" as const,
         source: "src/ai/setup/a19_counter_draft.ts" as const,
-        // Profile v37 selects counter model v2 by default (A19_COUNTER_MODEL=v1 restores v1).
-        sha256: "6d26aa83b40406b69a6ca6294e1554c3717ae60358f20fc4f74a78e8a11556a0" as const,
+        // Profile v37 selects counter model v2 by default (A19_COUNTER_MODEL=v1 restores v1). Profile v59 adds counter
+        // model v5, a per-call scorer and the rush keep the server's decider applies (default model unchanged).
+        sha256: "e03f1b43614a8d09c8e17c96c875385a164799c05f35fd2189b85b50837d30da" as const,
     }),
     Object.freeze({
         role: "counter-draft-model" as const,
@@ -960,6 +961,12 @@ export const V08_A19_SOURCE_LEDGER = Object.freeze([
         role: "counter-draft-model-v2" as const,
         source: "src/ai/setup/draft_models/a19_counter_draft_v2.json" as const,
         sha256: "251c34930f17c58cafdaeb3fd0c9daae34fccff0cadf57667655cffa7e499040" as const,
+    }),
+    Object.freeze({
+        // Profile v59: counter model v5 (v2 refit on v57/v58 AI fights), the model CQ1 and RK1/RKG/RK2 scored.
+        role: "counter-draft-model-v5" as const,
+        source: "src/ai/setup/draft_models/a19_counter_draft_v5.json" as const,
+        sha256: "11313aa1a231f9b2cafdb9cee23a5e4616d0701c4042b67a2bc83a772d8eb820" as const,
     }),
     Object.freeze({
         role: "lava-map-artifact" as const,
@@ -984,7 +991,8 @@ export const V08_A19_SOURCE_LEDGER = Object.freeze([
     Object.freeze({
         role: "closing-pick" as const,
         source: "src/ai/setup/a19_closing_pick.ts" as const,
-        sha256: "4020b15a274a461f6230badf0f907b7758e6a7eaee1f94134c1bc645d8f3a1e4" as const,
+        // Profile v59: the closing pick takes a per-call counter model (the server's rush keep).
+        sha256: "1d3f3699e9047ffd2ea1fbc6fae37f1706fccf1950e9a27e895d05b492abf35a" as const,
     }),
     Object.freeze({
         role: "split-screen" as const,
