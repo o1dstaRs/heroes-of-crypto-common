@@ -179,8 +179,8 @@ describe("the shipping Goblin Knight takes more magic damage for its Heavy Armor
 
         expect(bare.lost).toBe(270);
         expect(armored.lost).toBe(armored.expected);
-        // A real creature and more, off the same cast: the knight is 100 hp a head.
-        expect(armored.lost - bare.lost).toBeGreaterThanOrEqual(100);
+        // A real creature and more, off the same cast: the knight is 95 hp a head.
+        expect(armored.lost - bare.lost).toBeGreaterThanOrEqual(95);
     });
 
     it("crossing a Fire Wall sears it harder", () => {
@@ -188,12 +188,13 @@ describe("the shipping Goblin Knight takes more magic damage for its Heavy Armor
         const burnOn = (knight: Unit): number =>
             fireWallBurnDamage(knight.getCumulativeMaxHp(), 25, fireWallBurnTargetOf(knight));
 
-        // 1000 max hp x 25% = 250 before the 10% resistance trims it; Heavy Armor lifts the 250 first.
-        expect(burnOn(bare)).toBe(225);
+        // 950 max hp x 25% = 237.5, floored to 237, before the 10% resistance trims it to 213; Heavy Armor
+        // lifts the 237.5 first.
+        expect(burnOn(bare)).toBe(213);
         expect(burnOn(armored)).toBe(
-            Math.max(1, Math.floor(Math.floor(250 * heavyArmorRule(armored)) * (1 - armored.getMagicResist() / 100))),
+            Math.max(1, Math.floor(Math.floor(237.5 * heavyArmorRule(armored)) * (1 - armored.getMagicResist() / 100))),
         );
-        expect(burnOn(armored)).toBeGreaterThan(225);
+        expect(burnOn(armored)).toBeGreaterThan(213);
     });
 
     it("a Fireforged Sword's burn is hotter on it", () => {

@@ -191,7 +191,10 @@ const REPLAY_SEEDS = [2147598935, 2147640168, 2147790257, 2147831490] as const;
 // Re-pinned for Abomination health 525 -> 530 and armor 47 -> 48. The old balance restores the
 // previous digest. Two runs at the new balance agree with zero rejected actions in all eight fights.
 // Previous digest: 1fcf1f04a5f0fae77f469bffa674cec547ae14aa5307b60cd0d1d971ef20a651.
-const EXPECTED_REPLAY_SHA256 = "87bed539e446ae9cb2cf7d84f1d43cf2194717a951491e37e185bc1c3712b304";
+// Re-pinned 2026-12-23 for Goblin Knight health 100 -> 95 (owner request). The 100 HP control reproduces the
+// previous digest. Two runs at 95 HP agree with zero rejected actions in all eight fights.
+// Previous digest: 87bed539e446ae9cb2cf7d84f1d43cf2194717a951491e37e185bc1c3712b304.
+const EXPECTED_REPLAY_SHA256 = "4071ad9a9e8d2865218aa567e5e9ac1ffd959d548edabf811ae7fb3017be73f5";
 
 test("the shared production resolver preserves the terminal setup guard's full-trace replay digest", () => {
     const previousGate = process.env.V07_PLACEMENT_REVEAL;
