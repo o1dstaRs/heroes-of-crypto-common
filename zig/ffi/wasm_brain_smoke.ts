@@ -25,6 +25,8 @@ interface IRun {
     readonly engine: string;
     readonly turnsPerMs?: number;
     readonly decisions: unknown[];
+    /** How each decision's finalist pass ended. */
+    readonly passes: string[];
     readonly clockCuts: number[];
     readonly ms: number[];
     /** Premium's suggestions for the same turns, from the recorded seat's point of view. */
@@ -81,6 +83,7 @@ async function decideAll(engine: "native" | "wasm"): Promise<IRun> {
         engine,
         ...(turnsPerMs === undefined ? {} : { turnsPerMs }),
         decisions: [],
+        passes: [],
         clockCuts: [],
         ms: [],
         premium: [],
@@ -96,6 +99,7 @@ async function decideAll(engine: "native" | "wasm"): Promise<IRun> {
             const started = performance.now();
             run.decisions.push(brain.decide(turn.team, turn.state));
             run.ms.push(Math.round(performance.now() - started));
+            run.passes.push(brain.finalistPass ?? "none");
             run.clockCuts.push(brain.searchClockCuts - cutsBefore);
             const premiumCutsBefore = premium.searchClockCuts;
             run.premium.push(premium.suggest(premiumState(turn.state), turn.team));
@@ -124,11 +128,13 @@ const wasm = runChild("wasm");
 const failures: string[] = [];
 for (const [index] of native.decisions.entries()) {
     const cut = native.clockCuts[index]! > 0 || wasm.clockCuts[index]! > 0;
-    const same = JSON.stringify(native.decisions[index]) === JSON.stringify(wasm.decisions[index]);
+    const passes = [native.passes[index], wasm.passes[index]];
+    const same =
+        JSON.stringify(native.decisions[index]) === JSON.stringify(wasm.decisions[index]) && passes[0] === passes[1];
     console.log(
         `turn ${index + 1}: native ${native.ms[index]} ms, wasm ${wasm.ms[index]} ms` +
             (cut ? ` (clock cut: native ${native.clockCuts[index]}, wasm ${wasm.clockCuts[index]})` : "") +
-            (same ? ", same decision" : ", DIFFERENT decision"),
+            (same ? `, same decision, pass ${passes[0]}` : `, DIFFERENT decision or pass (${passes.join(" / ")})`),
     );
     if (!same && !cut) failures.push(`turn ${index + 1} decided differently`);
     const premiumCut = native.premiumCuts[index]! > 0 || wasm.premiumCuts[index]! > 0;

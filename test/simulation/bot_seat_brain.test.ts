@@ -49,6 +49,29 @@ describe("a bot seat brain", () => {
         }
     });
 
+    test("decides the same while the search keeps its scores for a finalist pass that may not start", () => {
+        const brain = new BotSeatBrain(fixture.seed, {
+            driverFactory: (deps, match, version, profile, options) =>
+                createTurnBudgetDeepeningDriver(
+                    deps,
+                    { ...match, offlineDeterministicWork: true },
+                    version,
+                    profile,
+                    { ...options, finalistPass: true, anotherDecisionWaits: () => true },
+                    240,
+                ),
+            log: quietLog,
+        });
+        try {
+            for (const turn of fixture.turns) {
+                expect(brain.decide(turn.team, turn.state)).toEqual(turn.live as never);
+                expect(brain.finalistPass).toBe("queued");
+            }
+        } finally {
+            brain.end();
+        }
+    });
+
     test("hands the process-wide fight binding back as it found it", () => {
         const before = FightStateManager.getInstance().getFightProperties();
         const brain = new BotSeatBrain(fixture.seed, { driverFactory: deterministicSearch, log: quietLog });

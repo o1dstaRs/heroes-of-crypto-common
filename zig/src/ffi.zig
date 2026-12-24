@@ -399,6 +399,20 @@ pub const SUPPORTED_ACTIONS = [_][]const u8{
     "cast_spell", "area_throw_attack",
 };
 
+/// The request's `reply` ({horizon, first}: rollout.ReplyModel) into `out`; null when accepted (absent or null: off).
+fn parseReply(v: std.json.Value, out: *?rollout.ReplyModel) ?[]const u8 {
+    if (v == .null) return null;
+    if (v != .object or v.object.count() != 2) return "must be {horizon, first}";
+    var model: rollout.ReplyModel = undefined;
+    inline for (.{ "horizon", "first" }) |name| {
+        const x = rec.get(v, name);
+        if (x != .integer or x.integer < 1 or x.integer > 1000) return name ++ " must be an integer from 1 to 1000";
+        @field(model, name) = @intCast(x.integer);
+    }
+    out.* = model;
+    return null;
+}
+
 fn parseRequest(e: *Engine, arena: std.mem.Allocator, h: *const Handle, json: []const u8) ?rollout.Request {
     e.ident = .{ .ids = h.ids, .names = h.names };
     const v = std.json.parseFromSliceLeaky(std.json.Value, arena, json, .{}) catch |err| {
@@ -562,6 +576,10 @@ fn parseRequest(e: *Engine, arena: std.mem.Allocator, h: *const Handle, json: []
     }
     if (req.engine == .server and req.id_scheme != .uuid_sequence) {
         e.fail("request: engine \"server\" needs summonIds \"uuidSequence\"", .{});
+        return null;
+    }
+    if (parseReply(rec.get(v, "reply"), &req.reply)) |why| {
+        e.fail("unsupported request: reply {s}", .{why});
         return null;
     }
     const seq_v = rec.get(v, "summonSequence");
@@ -976,6 +994,8 @@ fn buildManifest() !Manifest {
         if (glibc) |g| try w.writer.print(",\"glibc\":\"{d}.{d}\"", .{ g.major, g.minor }) else try w.writer.writeAll(",\"glibc\":null");
         try w.writer.writeAll(",\"supportedEngines\":");
         try scope.writeStrings(&w.writer, SUPPORTED_ENGINES);
+        // This build plays a request's `reply` model (ReplyModel).
+        try w.writer.writeAll(",\"replyModel\":1");
         try w.writer.writeByte('}');
         m.build_info = try w.toOwnedSliceSentinel(0);
     }
@@ -1036,15 +1056,19 @@ fn sameBits(a: f64, b: f64) bool {
 /// when all match, 0 when one differs or the fixture does not load (hoc_last_error names it), -1 without an engine.
 export fn hoc_self_test(eng: ?*Engine) i32 {
     const e = eng orelse return -1;
+    return replayFixture(e, SELFTEST_STATE, SELFTEST_REQUESTS, SELFTEST_EXPECTED);
+}
+
+fn replayFixture(e: *Engine, state: []const u8, requests_json: []const u8, expected_json: []const u8) i32 {
     e.clearError();
     var arena = std.heap.ArenaAllocator.init(alloc);
     defer arena.deinit();
     const a = arena.allocator();
-    const expected = std.json.parseFromSliceLeaky(std.json.Value, a, SELFTEST_EXPECTED, .{}) catch {
+    const expected = std.json.parseFromSliceLeaky(std.json.Value, a, expected_json, .{}) catch {
         e.fail("self-test: the expected records do not parse", .{});
         return 0;
     };
-    const requests = std.json.parseFromSliceLeaky(std.json.Value, a, SELFTEST_REQUESTS, .{}) catch {
+    const requests = std.json.parseFromSliceLeaky(std.json.Value, a, requests_json, .{}) catch {
         e.fail("self-test: the requests do not parse", .{});
         return 0;
     };
@@ -1052,7 +1076,7 @@ export fn hoc_self_test(eng: ?*Engine) i32 {
         e.fail("self-test: no fixture compiled in", .{});
         return 0;
     }
-    const h = hoc_state_load(e, SELFTEST_STATE.ptr, SELFTEST_STATE.len) orelse {
+    const h = hoc_state_load(e, state.ptr, state.len) orelse {
         var msg: [512]u8 = undefined;
         const why = std.fmt.bufPrint(&msg, "{s}", .{std.mem.span(hoc_last_error(e))}) catch "?";
         e.fail("self-test: the fixture state: {s}", .{why});
@@ -1196,7 +1220,7 @@ test "policy switches: production values pass, unread ones refuse, read ones app
     try std.testing.expectEqual(rollout.SWITCHES_READ.len, pol.get("switchesRead").?.array.items.len);
 }
 
-test "the engine request field: match plays, server waits for its build, anything else is malformed" {
+test "the engine and reply request fields: known values play, anything else is refused" {
     const e = hoc_engine_new().?;
     defer hoc_engine_free(e);
     const h = hoc_state_load(e, SELFTEST_STATE.ptr, SELFTEST_STATE.len).?;
@@ -1216,6 +1240,11 @@ test "the engine request field: match plays, server waits for its build, anythin
         .{ "{\"engine\":\"server\",", server_error },
         .{ "{\"engine\":\"bogus\",", "request: engine bogus" },
         .{ "{\"engine\":7,", "request: engine ?" },
+        .{ "{\"reply\":{\"horizon\":4,\"first\":6},", null },
+        .{ "{\"reply\":{\"horizon\":0,\"first\":6},", "unsupported request: reply horizon" },
+        .{ "{\"reply\":{\"horizon\":4,\"first\":1.5},", "unsupported request: reply first" },
+        .{ "{\"reply\":{\"horizon\":4},", "unsupported request: reply must be" },
+        .{ "{\"reply\":{\"horizon\":4,\"first\":6,\"both\":true},", "unsupported request: reply must be" },
     }) |case| {
         const req = try std.mem.concat(a, u8, &.{ case[0], body[1..] });
         defer a.free(req);
@@ -1231,6 +1260,14 @@ test "the compiled-in self-test fixture replays bit for bit" {
     const e = hoc_engine_new().?;
     defer hoc_engine_free(e);
     const r = hoc_self_test(e);
+    if (r != 1) std.debug.print("{s}\n", .{std.mem.span(hoc_last_error(e))});
+    try std.testing.expectEqual(@as(i32, 1), r);
+}
+
+test "a finalist pass's bank (a request's reply) plays the rollouts TypeScript recorded" {
+    const e = hoc_engine_new().?;
+    defer hoc_engine_free(e);
+    const r = replayFixture(e, @embedFile("selftest/finalist/state.json"), @embedFile("selftest/finalist/requests.json"), @embedFile("selftest/finalist/expected.json"));
     if (r != 1) std.debug.print("{s}\n", .{std.mem.span(hoc_last_error(e))});
     try std.testing.expectEqual(@as(i32, 1), r);
 }

@@ -19,7 +19,11 @@
 //   KEEP           creatures that keep their abilities and books: a preset (B13, B14, B15, B14C, B15C, ALL, NONE) or
 //                  a comma list; every other creature plays without abilities and spells. Default B14C.
 //   SPELLS         "wave1" (default: the books src/v08 casts), "all", or "none"
-//   LIVE=1         the bot seat's live code path (single-call banks, no tail bounds) instead of offline work
+//   LIVE=1         the bot seat's live code path (single-call banks, no tail bounds) instead of offline work. The stock
+//                  search keeps its live deadline: a bank TypeScript cannot finish in time, such as a process's first on
+//                  a busy host, is logged as "TypeScript threw" and is no difference
+//   SEAT=1         the bot seat's whole ladder (up to 32 rollouts) and its finalist pass (src/simulation/bot_seat)
+//                  instead of the deep-fit search; TypeScript rollouts then take minutes per battle
 //   BUDGET_STRESS=1  the deep search gets a third of its rollout turns (turn-budget stops)
 //   CENSUS=<census.jsonl>  battle k plays census line CENSUS_OFFSET + k instead of the seed's random board: the lower
 //                  (green) and upper (red) creature lists at expBudget amounts, both teams' Tier-1 / Tier-2 artifacts,
@@ -109,6 +113,9 @@ const { runMatch } = await import("../src/simulation/battle_engine");
 const { buildRoster, creaturesByLevel, DEFAULT_AMOUNT_BY_LEVEL, makeRng, resolveStackAmount } =
     await import("../src/simulation/army");
 const { createV08A19DeepFitSearchDriver } = await import("../src/simulation/v0_8_a19_deep_fit");
+const { createTurnBudgetDeepeningDriver } = await import("../src/simulation/bot_seat/deepening_search");
+const { BOT_SEARCH_PRODUCTION_PROFILE } = await import("../src/simulation/bot_seat/search_profile");
+const { ZIG_BOT_SEARCH_ROLLOUT_TURNS } = await import("../src/simulation/bot_seat/seat_search");
 const { withScopedAIEnvironment } = await import("../src/simulation/v0_8_a13_search");
 const { buildV08A19SearchEnvironment } = await import("../src/ai/versions/v0_8_a19_profile");
 const { creatureIdForName } = await import("../src/ai/setup/creature_score");
@@ -285,15 +292,30 @@ function playBattle(seed: number, mode: string, index: number): IBattleRun {
         placementAugmentTiming: "setup-before-placement",
         searchOfflineDeterministicWork: true,
         searchDriverFactory: (deps, match) => {
+            const played = process.env.LIVE === "1" ? { ...match, offlineDeterministicWork: false } : match;
             const driver = withScopedAIEnvironment(BOT_ENV, () =>
-                createV08A19DeepFitSearchDriver(
-                    deps,
-                    process.env.LIVE === "1" ? { ...match, offlineDeterministicWork: false } : match,
-                ),
+                process.env.SEAT === "1"
+                    ? createTurnBudgetDeepeningDriver(
+                          deps,
+                          played,
+                          "v0.8",
+                          BOT_SEARCH_PRODUCTION_PROFILE,
+                          { finalistPass: true },
+                          ZIG_BOT_SEARCH_ROLLOUT_TURNS,
+                      )
+                    : createV08A19DeepFitSearchDriver(deps, played),
             );
-            const inner = driver as unknown as { stock: ISearchDriverLike; deep: ISearchDriverLike & object };
-            drivers.push(inner.stock, inner.deep);
-            if (process.env.BUDGET_STRESS === "1") {
+            const inner = driver as unknown as {
+                stock: ISearchDriverLike;
+                deep?: ISearchDriverLike & object;
+                levels?: { driver: ISearchDriverLike }[];
+            };
+            const searches = inner.deep
+                ? [inner.stock, inner.deep]
+                : [inner.stock, ...inner.levels!.map((level) => level.driver)];
+            drivers.push(...searches);
+            const rolloutTurns = () => searches.reduce((sum, search) => sum + search.counters.rolloutTurnsTotal, 0);
+            if (process.env.BUDGET_STRESS === "1" && inner.deep) {
                 const deep = inner.deep as unknown as {
                     chooseDecisionWithinBudget: (...args: unknown[]) => unknown;
                 };
@@ -307,7 +329,7 @@ function playBattle(seed: number, mode: string, index: number): IBattleRun {
             return {
                 chooseDecision: (unit, version, incumbent, context) => {
                     const startedAt = performance.now();
-                    const turnsBefore = inner.stock.counters.rolloutTurnsTotal + inner.deep.counters.rolloutTurnsTotal;
+                    const turnsBefore = rolloutTurns();
                     const actions = withScopedAIEnvironment(BOT_ENV, () =>
                         driver.chooseDecision(unit, version, incumbent, context),
                     );
@@ -317,10 +339,7 @@ function playBattle(seed: number, mode: string, index: number): IBattleRun {
                         unit: unit.getId(),
                         team: unit.getTeam(),
                         actions: JSON.stringify(actions),
-                        turns:
-                            inner.stock.counters.rolloutTurnsTotal +
-                            inner.deep.counters.rolloutTurnsTotal -
-                            turnsBefore,
+                        turns: rolloutTurns() - turnsBefore,
                         ms,
                     });
                     return actions;

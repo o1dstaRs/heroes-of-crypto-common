@@ -11,6 +11,7 @@
 
 import { describe, expect, test } from "bun:test";
 
+import type { IEnumeratedCandidate } from "../../src/ai";
 import {
     a19CandidateEndCells,
     a19IsPlainContactMove,
@@ -133,6 +134,33 @@ test("the final material tie-break preserves a pin selected by A19 search", () =
     expect(choose("0")).toEqual(b.attack);
     expect(choose("1", 2)).toEqual(b.attack);
     expect(choose("1")).toEqual(pin);
+});
+
+test("a finalist pass keeps a pinning attack when another attack ties it and only leaves more material", () => {
+    const b = board();
+    const shooter = createTestUnit({ team: RIGHT, attackType: PBTypes.AttackVals.RANGE, rangeShots: 5 });
+    placeUnit(b.grid, b.unitsHolder, shooter, { x: 8, y: 9 });
+    const context = { ...b, fightProperties: FightStateManager.getInstance().getFightProperties() };
+    const attack = { kind: "melee", actions: b.attack } as IEnumeratedCandidate;
+    const pin = {
+        kind: "melee",
+        actions: [
+            b.moveTo(7, 8),
+            { type: "melee_attack", attackerId: b.id, targetId: b.enemy.getId(), attackFrom: { x: 7, y: 8 } },
+        ],
+    } as IEnumeratedCandidate;
+    const keeps = (chosen: IEnumeratedCandidate, picked: IEnumeratedCandidate, score = 1, enabled = "1") =>
+        withScopedAIEnvironment(
+            { V07_SEARCH: "1", SEARCH_VERSIONS: "v0.8", SEARCH_A19_PREFER_SHOOTER_PIN: enabled },
+            () => new SearchDriver(context as ConstructorParameters<typeof SearchDriver>[0]),
+        ).keepsShooterPin(b.unit, chosen, picked, score);
+    expect(keeps(pin, attack)).toBe(true);
+    expect(keeps(attack, pin)).toBe(false);
+    expect(keeps(pin, attack, 0.9)).toBe(false);
+    expect(keeps(pin, attack, 1, "0")).toBe(false);
+    // The script's own move has no part in the rule, here as in the search.
+    expect(keeps({ ...pin, kind: "incumbent" }, attack)).toBe(false);
+    expect(keeps(pin, { ...attack, kind: "incumbent" })).toBe(false);
 });
 
 describe("a19-keep-attack-v1", () => {

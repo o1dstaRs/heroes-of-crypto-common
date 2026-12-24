@@ -17,6 +17,7 @@ export * from "./ai_environment";
 export * from "./brain";
 export * from "./decide_turn";
 export * from "./deepening_search";
+export * from "./finalist_pass";
 export * from "./lava_route_search";
 export * from "./nightmare_empower_support";
 export * from "./research_strategy";

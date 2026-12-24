@@ -514,6 +514,16 @@ describe("native bank bookkeeping", () => {
         expect(server.requests[0].summonIds).toBe("uuidSequence");
     });
 
+    test("the request names a reply model only for a finalist pass's bank", () => {
+        const run = (reply?: { horizon: number; first: number }) => {
+            const { native, requests } = scriptedBackend([{ records: [pair(0.5), pair(0.5), pair(0.5), pair(0.5)] }]);
+            runNativeBank(native, { free: () => undefined }, bankInput(reply ? { reply } : {}));
+            return requests[0];
+        };
+        expect("reply" in run()).toBe(false);
+        expect(run({ horizon: 4, first: 6 }).reply).toEqual({ horizon: 4, first: 6 });
+    });
+
     test("materials: the mean of the finite rollouts, -Infinity when a rollout was illegal", () => {
         const { native } = scriptedBackend([
             {
@@ -837,7 +847,7 @@ describe("native root export", () => {
         class FakeHocError extends Error {}
         const manifests: string[] = [];
         const engine = {
-            buildInfo: { commonSha: "test" },
+            buildInfo: { commonSha: "test", replyModel: 1 },
             load: () => {
                 throw new Error("not loaded here");
             },
@@ -874,6 +884,7 @@ describe("native root export", () => {
             expect(installed!.isRefusal(new FakeHocError("unsupported request"))).toBe(true);
             expect(installed!.isRefusal(new Error("a bug"))).toBe(false);
             expect(installed!.flags).toEqual(FLAGS);
+            expect(installed!.playsReplies).toBe(true);
             expect(manifests.sort()).toEqual(["v0.1", "v0.8"]);
             // Pre-checks that cannot be built leave every bank in TypeScript.
             const broken = {

@@ -11,8 +11,9 @@
 
 import type { ILookaheadDeps } from "../lookahead";
 import type { ISearchMatchInfo } from "../search_driver";
-import { getNativeRolloutBackend, type INativeRolloutStatistics } from "../native_rollouts";
+import { getNativeRolloutBackend, nativeRolloutLog, type INativeRolloutStatistics } from "../native_rollouts";
 
+import type { FinalistPassOutcome } from "./finalist_pass";
 import { canWidenLavaRoute } from "./lava_route_search";
 import {
     BOT_SEARCH_AI_VERSION,
@@ -24,7 +25,12 @@ import {
     type BotSeatSearchDriver,
 } from "./search_profile";
 import { createNightmareEmpowerSupport } from "./nightmare_empower_support";
-import { BRAIN_SEARCH_LEVELS, createTimedDeepeningDriver, createTurnBudgetDeepeningDriver } from "./deepening_search";
+import {
+    BRAIN_SEARCH_LEVELS,
+    createTimedDeepeningDriver,
+    createTurnBudgetDeepeningDriver,
+    type IBotSearchDriver,
+} from "./deepening_search";
 
 /*
  * The search a bot seat's host builds (moved from the server's src/api/game/v1/bot_seat_think.ts). The host reads its
@@ -45,6 +51,8 @@ export const NIGHTMARE_READY_EMPOWER_ENV = "HOC_A19_NIGHTMARE_READY_EMPOWER";
 export const NIGHTMARE_READY_EMPOWER_SUFFIX = "-nightmare-ready-empower-v1";
 export const ZIG_ROLLOUT_REUSE_ENV = "HOC_A19_ZIG_ROLLOUT_REUSE";
 export const ZIG_ROLLOUT_REUSE_SUFFIX = "-rollout-reuse-v1";
+export const FINALIST_PASS_ENV = "HOC_A19_FINALIST_PASS";
+export const FINALIST_PASS_SUFFIX = "-finalist-pass-v1";
 export const ZIG_BOT_SEARCH_REVISION = `${BOT_SEARCH_PRODUCTION_REVISION}-zig-deepening-v1`;
 export const ZIG_LAVA_ROUTE_REVISION = `${ZIG_BOT_SEARCH_REVISION}-lava-ranged-lead-v1`;
 const LAVA_ROUTE_LEVELS = BRAIN_SEARCH_LEVELS.map((level) => ({
@@ -57,7 +65,7 @@ export const createZigBotSeatSearchDriver = (
     match: ISearchMatchInfo,
     version: string,
     profile: BotSearchProfile,
-    options: IBotSearchDriverOptions,
+    options: IBotSearchDriverOptions & Pick<IBotSeatSearchHost, "anotherDecisionWaits">,
     levels = BRAIN_SEARCH_LEVELS,
 ) =>
     createTurnBudgetDeepeningDriver(
@@ -85,6 +93,13 @@ export interface IBotSeatSearchHost {
     readonly nativeRolloutReuse: boolean;
     /** The ready-Empower support for Nightmare decks (HOC_A19_NIGHTMARE_READY_EMPOWER not "off"). */
     readonly nightmareReadyEmpower: boolean;
+    /** The finalist pass after the Zig ladder (./finalist_pass.ts; HOC_A19_FINALIST_PASS not "off"). */
+    readonly finalistPass: boolean;
+    /**
+     * Whether another bot decision waits for this process, where one brain worker serves many fights. The finalist pass
+     * spends idle think time only: it does not start while one waits, and is dropped when one arrives.
+     */
+    readonly anotherDecisionWaits?: () => boolean;
 }
 
 /** The production host: every switch at its default, native rollouts on. */
@@ -93,6 +108,7 @@ export const PRODUCTION_BOT_SEAT_SEARCH_HOST: IBotSeatSearchHost = Object.freeze
     nativeRolloutsOn: true,
     nativeRolloutReuse: true,
     nightmareReadyEmpower: true,
+    finalistPass: true,
 });
 
 /**
@@ -112,23 +128,37 @@ export const createHostBotSeatSearchDriver = (
     readonly nativeRolloutSources?: readonly Readonly<INativeRolloutStatistics>[];
     /** Searches the clock stopped before the Zig ladder's turn budget (IBrainSearchReport.clockCuts). */
     readonly clockCuts?: number;
+    readonly finalistPass?: FinalistPassOutcome;
 } => {
     if (!options.deepFit || version !== BOT_SEARCH_AI_VERSION || profile !== BOT_SEARCH_PRODUCTION_PROFILE) {
         return createBotSeatSearchDriver(deps, match, version, profile, options);
     }
     const thinkMs = host.thinkMs;
-    const zigDeepening =
-        thinkMs === undefined &&
-        deps.nativeHarness?.engine === "server" &&
-        host.zigDeepening &&
-        host.nativeRolloutsOn &&
-        getNativeRolloutBackend() !== null;
+    const native =
+        thinkMs === undefined && deps.nativeHarness?.engine === "server" && host.zigDeepening && host.nativeRolloutsOn
+            ? getNativeRolloutBackend()
+            : null;
+    const zigDeepening = native !== null;
     if (thinkMs === undefined && !zigDeepening) {
         return createBotSeatSearchDriver(deps, match, version, profile, options);
     }
     const timeLimit = thinkMs ?? ZIG_BOT_SEARCH_TIME_MS;
     const nativeRolloutReuse = options.nativeRolloutReuse ?? host.nativeRolloutReuse;
-    const zigOptions = { ...options, nativeRolloutReuse };
+    let finalistPass = options.finalistPass ?? host.finalistPass;
+    if (finalistPass && native && !native.playsReplies) {
+        finalistPass = false;
+        nativeRolloutLog(
+            "finalist-pass",
+            "this library plays no reply model: bot seats search without the finalist pass",
+        );
+    }
+    const { anotherDecisionWaits } = host;
+    const zigOptions = {
+        ...options,
+        nativeRolloutReuse,
+        finalistPass,
+        ...(anotherDecisionWaits ? { anotherDecisionWaits } : {}),
+    };
     const timed = zigDeepening
         ? createZigBotSeatSearchDriver(deps, match, version, profile, zigOptions)
         : createTimedDeepeningDriver(deps, match, version, profile, options, timeLimit);
@@ -142,11 +172,13 @@ export const createHostBotSeatSearchDriver = (
     const revision =
         (lavaSearch ? ZIG_LAVA_ROUTE_REVISION : ZIG_BOT_SEARCH_REVISION) +
         (nativeRolloutReuse ? ZIG_ROLLOUT_REUSE_SUFFIX : "") +
-        (support ? NIGHTMARE_READY_EMPOWER_SUFFIX : "");
+        (support ? NIGHTMARE_READY_EMPOWER_SUFFIX : "") +
+        (finalistPass ? FINALIST_PASS_SUFFIX : "");
+    let driver: IBotSearchDriver = timed;
     return {
         ...(zigDeepening ? { searchProfileRevision: revision } : {}),
         chooseDecision: (unit, decisionVersion, incumbent, rootDecisionContext) => {
-            const driver =
+            driver =
                 lavaSearch &&
                 unit.getTeam() === lavaSeat &&
                 canWidenLavaRoute(unit, deps.fightProperties.getCurrentLap(), deps.grid, center)
@@ -169,6 +201,9 @@ export const createHostBotSeatSearchDriver = (
         },
         get clockCuts() {
             return timed.report.clockCuts + (lavaSearch?.report.clockCuts ?? 0);
+        },
+        get finalistPass() {
+            return driver.finalistPass;
         },
         get statistics(): IThinkTimeStatistics {
             const levels = { ...timed.report.levels };

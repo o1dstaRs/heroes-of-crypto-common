@@ -61,6 +61,8 @@ export interface IHocBuildInfo {
     glibc: string | null;
     /** the engine paths a rollout request may select (`engine`): "match", and "server" once that mode is built */
     supportedEngines: string[];
+    /** 1: the build plays a request's `reply` */
+    replyModel?: number;
 }
 
 /** A loaded library: where it came from (a path, or the WebAssembly module's name), its symbols and identity. */
@@ -168,6 +170,8 @@ export interface IHocRolloutRequest {
     engine?: "match" | "server";
     /** ABI 3: scoreCandidates' bank semantics; absent = ABI 2's plain pair loop */
     bank?: IHocBank;
+    /** the enemy looks ahead (a finalist pass, src/simulation/search_reply_model.ts); needs buildInfo.replyModel 1 */
+    reply?: { horizon: number; first: number };
 }
 
 export interface IHocRolloutResult {

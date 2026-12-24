@@ -117,6 +117,8 @@ export interface IBotSearchDriverOptions {
     lavaRouteTeam?: TeamType;
     /** Reuse completed native samples within a turn. A team limits the option to that research seat. */
     nativeRolloutReuse?: boolean | TeamType;
+    /** Play the finalist pass after the ladder (./finalist_pass.ts). A team limits the option to that research seat. */
+    finalistPass?: boolean | TeamType;
 }
 
 export type BotSeatSearchDriver = Pick<SearchDriver, "chooseDecision" | "onFightReady" | "onMatchEnd">;

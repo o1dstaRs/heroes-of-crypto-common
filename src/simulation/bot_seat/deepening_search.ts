@@ -13,13 +13,14 @@ import type { TeamType } from "../../generated/protobuf/v1/types_gen";
 import type { IDecisionContext } from "../../ai";
 import type { GameAction } from "../../engine/actions";
 import type { ILookaheadDeps } from "../lookahead";
-import type { ISearchMatchInfo, SearchDriver } from "../search_driver";
+import type { ISearchMatchInfo, ISearchScoredCandidates, SearchDriver } from "../search_driver";
 import { createV08A19SearchDriver } from "../v0_8_a19_search";
 import { V08_A19_DEEP_FIT } from "../v0_8_a19_deep_fit";
 import { a19SupportReserveMs, finishA19SupportDecision } from "../a19_support";
 import { NativeRolloutReuse } from "../native_rollout_reuse";
 import type { Unit } from "../../units/unit";
 
+import { chooseFinalist, FINALIST_PASS, selectFinalists, type FinalistPassOutcome } from "./finalist_pass";
 import { nativeStatisticsOf } from "./rollout_statistics";
 import {
     BOT_SEARCH_AI_VERSION,
@@ -37,6 +38,8 @@ import {
 /** A bot seat's search as its host drives it: one decision per turn, the fight's start and its end. */
 export interface IBotSearchDriver {
     readonly searchProfileRevision?: string;
+    /** How the last decision's finalist pass ended; undefined when it had none. */
+    readonly finalistPass?: FinalistPassOutcome;
     chooseDecision(
         unit: Unit,
         version: string,
@@ -79,9 +82,21 @@ export interface IBrainSearchReport {
      * deep as the budget allows (a faster host would have played a deeper level).
      */
     clockCuts: number;
+    /** How the last decision's finalist pass ended; undefined when it had none. */
+    finalistPass?: FinalistPassOutcome;
 }
 
 type BudgetedDriver = Pick<SearchDriver, "chooseDecisionWithinBudget" | "onFightReady" | "onMatchEnd">;
+
+/** A ladder driver that can play its finalists again. */
+type FinalistDriver = Pick<SearchDriver, "scoreFinalists" | "keepsShooterPin">;
+
+export interface IFinalistPassOptions {
+    /** The seats whose decisions get the pass: every seat, or one team's (research). */
+    readonly seat: true | TeamType;
+    /** Another decision waits for this process: no pass starts, and a started one is dropped before its next finalist. */
+    readonly anotherDecisionWaits?: () => boolean;
+}
 
 const nativeSources = (stock: BudgetedDriver, levels: readonly { driver: BudgetedDriver }[]) => [
     ...nativeStatisticsOf(stock),
@@ -209,6 +224,7 @@ export class TurnBudgetDeepeningSearchDriver implements IBotSearchDriver {
     private readonly budgetTurns: number;
     private readonly nativeRolloutReuse: boolean | TeamType;
     private readonly clock: { readonly limitMs: number; readonly now: () => number } | undefined;
+    private readonly passOptions: IFinalistPassOptions | undefined;
     public readonly report: IBrainSearchReport = {
         decisions: 0,
         level: "none",
@@ -225,12 +241,17 @@ export class TurnBudgetDeepeningSearchDriver implements IBotSearchDriver {
         budgetTurns: number,
         clock?: { readonly limitMs: number; readonly now: () => number },
         nativeRolloutReuse: boolean | TeamType = false,
+        finalistPass?: IFinalistPassOptions,
     ) {
         this.stock = stock;
         this.levels = levels;
         this.budgetTurns = budgetTurns;
         this.clock = clock;
         this.nativeRolloutReuse = nativeRolloutReuse;
+        this.passOptions = finalistPass;
+    }
+    public get finalistPass(): FinalistPassOutcome | undefined {
+        return this.report.finalistPass;
     }
     public chooseDecision(
         unit: Unit,
@@ -241,9 +262,13 @@ export class TurnBudgetDeepeningSearchDriver implements IBotSearchDriver {
         const clock = this.clock;
         const startedAt = clock?.now() ?? 0;
         const elapsed = (): number => (clock ? clock.now() - startedAt : 0);
-        const stock = this.stock.chooseDecisionWithinBudget(unit, version, incumbent, rootDecisionContext, {});
+        const seat = this.passOptions?.seat;
+        const pass = seat !== undefined && (seat === true || seat === unit.getTeam());
+        const keepScored = pass ? { keepScored: true } : {};
+        const stock = this.stock.chooseDecisionWithinBudget(unit, version, incumbent, rootDecisionContext, keepScored);
         let best = stock.actions;
         let level = "stock";
+        let deepest = { driver: this.stock, scored: stock.scored };
         let remaining = this.budgetTurns - stock.rolloutTurns;
         let previous = Math.max(1, stock.rolloutTurns);
         let elapsedMs = elapsed();
@@ -270,6 +295,7 @@ export class TurnBudgetDeepeningSearchDriver implements IBotSearchDriver {
                 rolloutTurns: remaining,
                 ...(remainingMs === undefined ? {} : { deadlineMs: remainingMs }),
                 ...(reuse ? { nativeRolloutReuse: reuse } : {}),
+                ...keepScored,
             });
             remaining -= result.rolloutTurns;
             const finishedAtMs = elapsed();
@@ -285,10 +311,16 @@ export class TurnBudgetDeepeningSearchDriver implements IBotSearchDriver {
                 break;
             }
             best = result.actions;
+            deepest = { driver: candidate.driver, scored: result.scored };
             level = candidate.id;
             previous = Math.max(1, result.rolloutTurns);
             previousMs = Math.max(1, finishedAtMs - elapsedMs);
             elapsedMs = finishedAtMs;
+        }
+        this.report.finalistPass = undefined;
+        if (pass && deepest.scored) {
+            const deadlineMs = clock ? clock.limitMs - reservedMs - elapsed() : undefined;
+            best = this.playFinalistPass(deepest.driver, deepest.scored, unit, version, best, deadlineMs);
         }
         best = finishA19SupportDecision(
             this.stock,
@@ -304,6 +336,45 @@ export class TurnBudgetDeepeningSearchDriver implements IBotSearchDriver {
         this.report.levels[level] = (this.report.levels[level] ?? 0) + 1;
         if (clockCut) this.report.clockCuts += 1;
         return best;
+    }
+    /**
+     * The finalist pass (./finalist_pass.ts): play the finalists of the deepest completed level again against an opponent
+     * that looks ahead, and return the winner. Anything short of a complete pass returns `best`.
+     */
+    private playFinalistPass(
+        driver: BudgetedDriver & Partial<FinalistDriver>,
+        scored: ISearchScoredCandidates,
+        unit: Unit,
+        version: string,
+        best: GameAction[],
+        deadlineMs: number | undefined,
+    ): GameAction[] {
+        const finalists = selectFinalists(best, scored);
+        if (finalists.length < 2 || !driver.scoreFinalists) return best;
+        const end = (outcome: FinalistPassOutcome, actions = best): GameAction[] => {
+            this.report.finalistPass = outcome;
+            return actions;
+        };
+        const anotherDecisionWaits = this.passOptions?.anotherDecisionWaits;
+        if (anotherDecisionWaits?.()) return end("queued");
+        if (deadlineMs !== undefined && deadlineMs <= 0) return end("clock");
+        const scores = driver.scoreFinalists(unit, version, finalists, {
+            rollouts: FINALIST_PASS.rollouts,
+            rolloutTurns: FINALIST_PASS.rolloutTurns,
+            reply: FINALIST_PASS.reply,
+            ...(deadlineMs === undefined ? {} : { deadlineMs }),
+            ...(anotherDecisionWaits ? { anotherDecisionWaits } : {}),
+        });
+        if (scores.dropped) return end(scores.dropped);
+        const winner = chooseFinalist(scores.means, scores.materials);
+        if (
+            winner === 0 ||
+            (scores.means[winner] === scores.means[0] &&
+                driver.keepsShooterPin?.(unit, finalists[0], finalists[winner], scores.means[0]))
+        ) {
+            return end("kept");
+        }
+        return end("changed", [...finalists[winner].actions]);
     }
     public onFightReady(): void {
         this.stock.onFightReady();
@@ -324,7 +395,7 @@ export const createTurnBudgetDeepeningDriver = (
     match: ISearchMatchInfo,
     version: string,
     profile: BotSearchProfile,
-    options: IBotSearchDriverOptions & { timeLimitMs?: number },
+    options: IBotSearchDriverOptions & { timeLimitMs?: number; anotherDecisionWaits?: () => boolean },
     budgetTurns: number,
     levels: readonly IBrainSearchLevel[] = BRAIN_SEARCH_LEVELS,
 ): TurnBudgetDeepeningSearchDriver => {
@@ -361,6 +432,15 @@ export const createTurnBudgetDeepeningDriver = (
                 deferSupport: true,
             }),
         }));
-        return new TurnBudgetDeepeningSearchDriver(stock, deepened, budgetTurns, clock, options.nativeRolloutReuse);
+        return new TurnBudgetDeepeningSearchDriver(
+            stock,
+            deepened,
+            budgetTurns,
+            clock,
+            options.nativeRolloutReuse,
+            options.finalistPass
+                ? { seat: options.finalistPass, anotherDecisionWaits: options.anotherDecisionWaits }
+                : undefined,
+        );
     });
 };

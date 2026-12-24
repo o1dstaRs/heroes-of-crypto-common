@@ -213,6 +213,14 @@ import {
 import { a19CarrierCohesionHoldsBack, a19IsEarlyIsolatingCarrierMove } from "../ai/carrier_cohesion";
 import { applyA19KeepAttack, preferA19ShooterPin } from "../ai/keep_attack";
 import { assertNoLegacySeatEnv, seatEnvName } from "../ai/seat_env";
+import {
+    REPLY_ENUMERATION,
+    REPLY_GATE,
+    REPLY_ROLLOUTS,
+    REPLY_SHORTLIST,
+    replySeed,
+    type ISearchReplyModel,
+} from "./search_reply_model";
 
 /**
  * Search reads its switches at construction and again on a few later decisions. Node tests seal those
@@ -227,6 +235,12 @@ function searchEnv(name: string): string | undefined {
         return searchEnvOverlay[name];
     }
     return process.env[name];
+}
+
+/** A reply model replaces only the v0.8 script's moves (rollout.zig: decide == decideV08). */
+function isNativeV08Strategy(strategy: IAIStrategy): boolean {
+    const policy = nativeTeamPolicy(strategy);
+    return typeof policy !== "string" && policy.version === "v0.8";
 }
 
 /** Bind SearchDriver's env reads to `environment` for `run`, then restore the previous overlay. */
@@ -500,13 +514,49 @@ export interface ISearchDecisionBudget {
     readonly deadlineMs?: number;
     /** Shared only by the consecutive native search passes for one live action. */
     readonly nativeRolloutReuse?: NativeRolloutReuse;
+    /** Report the decision's scored candidates (ISearchBudgetedDecision.scored) for a finalist pass. */
+    readonly keepScored?: boolean;
 }
+
+/** The scored candidates of a budgeted decision, for a finalist pass (./bot_seat/finalist_pass.ts). */
+export interface ISearchScoredCandidates {
+    readonly candidates: readonly IEnumeratedCandidate[];
+    /** The mean over the rollouts a candidate completed: offline tail bounds stop a hopeless candidate early. */
+    readonly estimates: readonly number[];
+    readonly materials: readonly number[] | undefined;
+    /** What the selection could choose, without the candidates the keep-attack rule lowered. */
+    readonly selectable: readonly number[];
+}
+
+/** More rollouts of a decision's finalists, with the opponent looking ahead. */
+export interface ISearchFinalistRequest {
+    readonly rollouts: number;
+    readonly reply: ISearchReplyModel;
+    readonly rolloutTurns: number;
+    /** Wall-clock deadline from the start of the pass; absent under offline deterministic work. */
+    readonly deadlineMs?: number;
+    /** Asked before every finalist: true drops the pass. */
+    readonly anotherDecisionWaits?: () => boolean;
+}
+
+export interface ISearchFinalistScores {
+    /** Why the pass was dropped; `means` is then incomplete. */
+    readonly dropped?: "clock" | "turns" | "waiting" | "refused";
+    readonly rolloutTurns: number;
+    readonly means: readonly number[];
+    readonly materials?: readonly number[];
+}
+
+/** The native library refused a finalist's bank. TypeScript is too slow for a second pass. */
+class FinalistBankRefused extends Error {}
 
 export interface ISearchBudgetedDecision {
     readonly actions: GameAction[];
     /** False when the search needed more than its rollout turns or met a deadline, so `actions` is a fallback. */
     readonly withinBudget: boolean;
     readonly rolloutTurns: number;
+    /** With `keepScored`: what the search compared, if it compared any candidates. */
+    readonly scored?: ISearchScoredCandidates;
 }
 
 /**
@@ -1610,6 +1660,17 @@ export class SearchDriver {
     private researchHorizonEligibleTeams: ReadonlySet<TeamType> | null = null;
     private finishedSim = false;
     private finishedWinningTeam: TeamType | null = null;
+    /** The reply model of the finalist bank being played (scoreFinalists); null otherwise and in its nested games. */
+    private replyModel: ISearchReplyModel | null = null;
+    /** That bank's rollout in flight; `cost` is the current turn's nested work, which counts as rollout turns. */
+    private replyRollout: {
+        seedBase: number;
+        r: number;
+        acting: TeamType;
+        turn: number;
+        calls: number;
+        cost: number;
+    } | null = null;
     private circuitOpen = false;
     /** HOC_NATIVE_ROLLOUTS when the driver was built (./native_rollouts.ts); "off" keeps every bank in TypeScript. */
     private readonly nativeMode: NativeRolloutMode = nativeRolloutModeFromEnv();
@@ -1619,6 +1680,11 @@ export class SearchDriver {
     /** The current chooseSearchDecision's native root (export and loaded board, or why it stays in TypeScript). */
     private nativeRoot: NativeRootScope | undefined;
     private nativeRolloutReuse: NativeRolloutReuse | undefined;
+    /** Keep what the current budgeted decision scored (ISearchDecisionBudget.keepScored), and what it kept. */
+    private keepScored = false;
+    private scored: ISearchScoredCandidates | undefined;
+    /** The rollout sums and counts of the last horizon bank, by candidate (keepScored). */
+    private lastTurnsBank: { sums: number[]; completed: number[] } | undefined;
     /** Shadow mode: TypeScript's rollouts of the bank being compared. */
     private nativeShadowRollouts: INativeShadowRollout[] | undefined;
     /** Native rollout banks of this driver (HOC_NATIVE_ROLLOUTS): native and TypeScript banks, fallbacks, shadow checks. */
@@ -2459,6 +2525,8 @@ export class SearchDriver {
         this.rolloutTurnLimit = budget.rolloutTurns === undefined ? null : startTurns + budget.rolloutTurns;
         this.decisionDeadlineOverrideMs = budget.deadlineMs ?? null;
         this.nativeRolloutReuse = budget.nativeRolloutReuse;
+        this.keepScored = budget.keepScored === true;
+        this.scored = undefined;
         this.decisionBudgetExceeded = false;
         try {
             let actions: GameAction[];
@@ -2474,13 +2542,131 @@ export class SearchDriver {
                 !this.decisionBudgetExceeded &&
                 this.counters.deadlineFallbacks === startFallbacks &&
                 (budget.rolloutTurns === undefined || rolloutTurns <= budget.rolloutTurns);
-            return { actions, withinBudget, rolloutTurns };
+            return { actions, withinBudget, rolloutTurns, ...(this.scored ? { scored: this.scored } : {}) };
         } finally {
             this.rolloutTurnLimit = null;
             this.decisionDeadlineOverrideMs = null;
             this.nativeRolloutReuse = undefined;
+            this.keepScored = false;
+            this.scored = undefined;
+            this.lastTurnsBank = undefined;
             this.decisionBudgetExceeded = false;
         }
+    }
+    /**
+     * Play `candidates` of the current root `request.rollouts` more times each, on the root's own chance streams, with
+     * the opponent looking ahead (`request.reply`). One bank per candidate, so the pass can stop between them. The
+     * battle, the random state and the active unit are left as they were. With native rollouts on, a bank the library
+     * refuses drops the pass instead of playing in TypeScript.
+     */
+    public scoreFinalists(
+        unit: Unit,
+        version: string,
+        candidates: readonly IEnumeratedCandidate[],
+        request: ISearchFinalistRequest,
+    ): ISearchFinalistScores {
+        if (this.rolloutTurnLimit !== null || this.decisionDeadlineOverrideMs !== null || this.replyModel) {
+            throw new Error("A finalist pass cannot nest");
+        }
+        if (this.oppModel) throw new Error("A finalist pass cannot be combined with SEARCH_OPP_MODEL");
+        const deadlineAt = request.deadlineMs === undefined ? null : performance.now() + request.deadlineMs;
+        const startTurns = this.counters.rolloutTurnsTotal;
+        const turnLimit = startTurns + request.rolloutTurns;
+        const savedRandomState = captureDeterministicRandomState();
+        const savedActive = this.deps.getActiveUnitId();
+        const seedBase = this.simSeed(unit);
+        const horizon = this.turnHorizonForVersion(version, unit.getTeam());
+        const outerRoot = this.nativeRoot;
+        const root = this.nativeMode === "off" ? undefined : new NativeRootScope(version);
+        const outerActive = root ? enterNativeRoot(root) : undefined;
+        if (root) {
+            this.nativeRoot = root;
+            this.nativeStats.roots += 1;
+        }
+        this.rolloutTurnLimit = turnLimit;
+        this.replyModel = request.reply;
+        this.captureA19Material =
+            this.a19MaterialArbitration !== undefined &&
+            this.deps.fightProperties.getCurrentLap() < V08S_URGENT_FINISH_START_LAP;
+        setDeterministicRandomSource(makeRng(seedBase));
+        const means: number[] = [];
+        const materials: number[] = [];
+        let dropped: ISearchFinalistScores["dropped"];
+        try {
+            for (const candidate of candidates) {
+                if (request.anotherDecisionWaits?.()) {
+                    dropped = "waiting";
+                    break;
+                }
+                this.resetA19MaterialEvidence();
+                means.push(
+                    ...this.scoreCandidates(
+                        unit,
+                        [candidate],
+                        seedBase,
+                        "turns",
+                        request.rollouts,
+                        deadlineAt,
+                        horizon,
+                    ),
+                );
+                const evidence = this.a19MaterialEvidence as { materials: number[] } | undefined;
+                if (evidence) materials.push(evidence.materials[0]);
+            }
+            if (!dropped && this.counters.rolloutTurnsTotal > turnLimit) dropped = "turns";
+        } catch (error) {
+            if (error instanceof FinalistBankRefused) dropped = "refused";
+            else if (error instanceof SearchDecisionDeadlineExceeded)
+                dropped = this.counters.rolloutTurnsTotal > turnLimit ? "turns" : "clock";
+            else throw error;
+        } finally {
+            this.rolloutTurnLimit = null;
+            this.replyModel = null;
+            this.replyRollout = null;
+            this.captureA19Material = false;
+            this.decisionBudgetExceeded = false;
+            this.resetA19MaterialEvidence();
+            if (root) {
+                root.close();
+                this.nativeRoot = outerRoot;
+                enterNativeRoot(outerActive);
+            }
+            this.finishedSim = false;
+            this.finishedWinningTeam = null;
+            this.rolloutEnemyTeam = null;
+            const cleanupErrors: unknown[] = [];
+            try {
+                restoreDeterministicRandomState(savedRandomState);
+            } catch (error) {
+                cleanupErrors.push(error);
+            }
+            try {
+                this.deps.setActiveUnitId(savedActive);
+            } catch (error) {
+                cleanupErrors.push(error);
+            }
+            if (cleanupErrors.length) throw new SearchRollbackError(cleanupErrors);
+        }
+        return {
+            ...(dropped ? { dropped } : {}),
+            rolloutTurns: this.counters.rolloutTurnsTotal - startTurns,
+            means,
+            ...(materials.length === candidates.length ? { materials } : {}),
+        };
+    }
+    /**
+     * Whether the search's shooter-pin rule keeps `chosen` over `picked`, two finalists whose rollouts both averaged
+     * `score`: a melee attack that takes away more pending shots is not given up for more material. As in the search, the
+     * rule compares no script's move.
+     */
+    public keepsShooterPin(
+        unit: Unit,
+        chosen: IEnumeratedCandidate,
+        picked: IEnumeratedCandidate,
+        score: number,
+    ): boolean {
+        if (!this.a19PreferShooterPin || chosen.kind === "incumbent" || picked.kind === "incumbent") return false;
+        return preferA19ShooterPin(unit, this.deps, [picked, chosen], [score, score], [1], 0) === 1;
     }
     /**
      * a19-carrier-cohesion-v1 (`src/ai/carrier_cohesion.ts`): a native move that isolates a principal blessing carrier
@@ -4292,6 +4478,8 @@ export class SearchDriver {
         let hasPreferredV08STarget = false;
         let provisionalWouldOverride = false;
         let validationMeans: number[] | null = null;
+        let selectable: readonly number[] = [];
+        this.lastTurnsBank = undefined;
         const turnHorizon = this.turnHorizonForVersion(version, unit.getTeam());
         if (this.isDegraded()) {
             this.counters.degradedDecisions += 1;
@@ -4423,6 +4611,7 @@ export class SearchDriver {
                 this.a19LastFusePrimaryTrades && V08_AGGRESSIVE_VERSIONS.has(version)
                     ? includeImprovingLastFuseTrade(scoredCandidates, means, policySelectionIndices)
                     : policySelectionIndices;
+            selectable = selectionIndices;
             bestIdx = selectionIndices[0];
             for (const index of selectionIndices) {
                 if (
@@ -4638,6 +4827,7 @@ export class SearchDriver {
         if (incumbentIllegal) {
             this.counters.illegalIncumbent += 1;
         }
+        if (this.keepScored) this.keepScoredCandidates(scoredCandidates, means, selectable);
         // The GATE: trust the policy unless a challenger clearly beats it on mean rollout value. An
         // incumbent that is illegal in sim is always replaced by the best legal candidate.
         const wouldOverride = provisionalWouldOverride;
@@ -4771,6 +4961,27 @@ export class SearchDriver {
             productiveFallback,
         );
         return selectedActions;
+    }
+    /** What a finalist pass needs from this search (ISearchBudgetedDecision.scored); it never changes the decision. */
+    private keepScoredCandidates(
+        candidates: readonly IEnumeratedCandidate[],
+        means: readonly number[],
+        selectable: readonly number[],
+    ): void {
+        const bank = this.lastTurnsBank;
+        if (!bank || bank.sums.length !== candidates.length) return;
+        const rolloutCount = this.effectiveRollouts();
+        // The keep-attack rule moves a mean one full unit down after its bank: such a candidate is out for good.
+        const lowered = (index: number): boolean =>
+            Number.isFinite(means[index]) && bank.sums[index] / rolloutCount - means[index] > 0.5;
+        this.scored = {
+            candidates,
+            estimates: means.map((mean, index) =>
+                bank.completed[index] > 0 ? bank.sums[index] / bank.completed[index] : mean,
+            ),
+            materials: this.a19MaterialEvidence?.materials,
+            selectable: selectable.filter((index) => !lowered(index)),
+        };
     }
     /**
      * Return the first productive candidate that completes through the real action engine. The immediate-leaf
@@ -5802,8 +6013,10 @@ export class SearchDriver {
         const complementaryR2 = this.complementaryR2 && this.rollouts === 2 && horizonMode === "turns";
         // A full-budget reference must not reuse samples from the complementary R2 prefix.
         if (complementaryR2 && rolloutCount > 2) rolloutCache = undefined;
+        // A reply model's look-ahead snapshots and restores the battle inside a rollout, which a journal checkpoint (one
+        // active at a time) cannot nest; its banks use the snapshot strategy.
         const journal =
-            this.rollbackStrategy === "checkpoint"
+            this.rollbackStrategy === "checkpoint" && !this.replyModel
                 ? new BattleRollbackJournal(this.deps.unitsHolder, this.deps.grid, this.deps.fightProperties)
                 : undefined;
         const snapshot = journal
@@ -5832,6 +6045,8 @@ export class SearchDriver {
             : 0;
         const materials: number[] = [];
         const actingTeam = captureMaterial ? unit.getTeam() : undefined;
+        const kept: { sums: number[]; completed: number[] } | undefined =
+            this.keepScored && horizonMode === "turns" ? { sums: [], completed: [] } : undefined;
         for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex += 1) {
             const cand = candidates[candidateIndex];
             const referenceMean = selectionBounds?.referenceMean(candidateIndex);
@@ -5942,6 +6157,10 @@ export class SearchDriver {
                 }
             }
             means.push(illegal ? -Infinity : sum / rolloutCount);
+            if (kept) {
+                kept.sums.push(sum);
+                kept.completed.push(illegal ? 0 : completed);
+            }
             if (selectionBounds && !illegal && completed === rolloutCount) {
                 selectionBounds.recordFinished(candidateIndex, sum / rolloutCount);
             }
@@ -5959,6 +6178,7 @@ export class SearchDriver {
         }
         if (captureMaterial)
             this.a19MaterialEvidence = { unitId: unit.getId(), candidates, means, materials, rolloutCount };
+        if (kept) this.lastTurnsBank = kept;
         return means;
     }
     /**
@@ -5982,6 +6202,7 @@ export class SearchDriver {
         const stats = this.nativeStats;
         stats.banks += 1;
         const typeScript = (): number[] => {
+            if (this.replyModel && this.nativeMode === "on") throw new FinalistBankRefused();
             stats.tsBanks += 1;
             const startedAt = performance.now();
             const turnsBefore = this.counters.rolloutTurnsTotal;
@@ -6018,7 +6239,8 @@ export class SearchDriver {
             return typeScript();
         }
         const native = getNativeRolloutBackend();
-        const bankRefusal = native ? this.nativeBankRefusal(root, cache) : "no_library";
+        let bankRefusal = native ? this.nativeBankRefusal(root, cache) : "no_library";
+        if (native && !bankRefusal && this.replyModel && !native.playsReplies) bankRefusal = "reply_model";
         if (!native || bankRefusal) {
             countNativeReason(stats.fallback, bankRefusal ?? "no_library");
             return typeScript();
@@ -6117,6 +6339,19 @@ export class SearchDriver {
                 means: result.means,
                 materials: result.materials,
                 rolloutCount,
+            };
+        }
+        if (this.keepScored && horizonMode === "turns") {
+            const { played } = native.flags;
+            const values = candidates.map((_, index) =>
+                result.records
+                    .slice(index * rolloutCount, (index + 1) * rolloutCount)
+                    .filter((record) => record.flags === played)
+                    .map((record) => record.value),
+            );
+            this.lastTurnsBank = {
+                sums: values.map((row) => row.reduce((sum, value) => sum + value, 0)),
+                completed: values.map((row, index) => (result.means[index] === -Infinity ? 0 : row.length)),
             };
         }
         return result.means;
@@ -6244,6 +6479,7 @@ export class SearchDriver {
             turnLimit: this.rolloutTurnLimit,
             turnsBefore: this.counters.rolloutTurnsTotal,
             deadlineAt,
+            ...(this.replyModel ? { reply: this.replyModel } : {}),
         };
     }
     /** Shadow mode: the TypeScript bank decides; a sampled bank is replayed natively and compared. */
@@ -6297,10 +6533,15 @@ export class SearchDriver {
                         verdict.fails,
                         result.requests,
                     );
-                } else if (!threw && result.calls === 1 && input.horizonMode === "turns" && candidates.length >= 3) {
+                } else if (
+                    !threw &&
+                    result.calls === 1 &&
+                    input.horizonMode === "turns" &&
+                    (candidates.length >= 3 || input.reply)
+                ) {
                     offerNativeFixtureBank(
                         root,
-                        result.requests[0] as { chance?: string },
+                        result.requests[0] as { chance?: string; reply?: object },
                         nativeFixtureExpected(
                             native.flags,
                             ts,
@@ -6425,6 +6666,8 @@ export class SearchDriver {
         this.rolloutEnemyTeam = otherTeam(actingTeam);
         const startLap = this.deps.fightProperties.getCurrentLap();
         const isIncumbent = cand.kind === "incumbent";
+        const reply = this.replyModel ? { seedBase, r, acting: actingTeam, turn: 0, calls: 0, cost: 0 } : null;
+        if (reply) this.replyRollout = reply;
 
         // ply 0 — the candidate itself.
         // Match the measured candidate's stream at its first engine action, after restoring the actor.
@@ -6498,9 +6741,13 @@ export class SearchDriver {
                 this.deps.setActiveUnitId("");
                 continue;
             }
+            if (reply) {
+                reply.turn += 1;
+                reply.cost = 0;
+            }
             this.simPlayTurn(au);
             turns += 1;
-            this.counters.rolloutTurnsTotal += 1;
+            this.counters.rolloutTurnsTotal += 1 + (reply?.cost ?? 0);
             if (horizonMode === "reply" && au.getTeam() === enemyTeam) {
                 break; // the opponent has replied once — the shelved lookahead's horizon
             }
@@ -6646,6 +6893,15 @@ export class SearchDriver {
         } catch {
             decided = [];
         }
+        if (
+            this.replyModel &&
+            decided.length !== 0 &&
+            strat === teamStrategy &&
+            !this.shouldUseSoleAbominationArmageddonDefend(unit) &&
+            isNativeV08Strategy(strat)
+        ) {
+            decided = this.replyLookahead(unit, decided);
+        }
         let didSomething = false;
         for (const a of decided) {
             if (this.finishedSim) {
@@ -6667,6 +6923,110 @@ export class SearchDriver {
                 this.deps.setActiveUnitId("");
             }
         }
+    }
+    /**
+     * Replace an enemy's script move in a finalist's rollout with its look-ahead's choice (./search_reply_model.ts).
+     * Every game of the look-ahead starts from this state and is undone; the rollout, its chance stream and its counters
+     * go on exactly as they were (rollout.zig replyLookahead plays it on a copy of the state).
+     */
+    private replyLookahead(unit: Unit, decided: GameAction[]): GameAction[] {
+        const ctx = this.replyRollout!;
+        const model = this.replyModel!;
+        if (
+            unit.getTeam() === ctx.acting ||
+            unit.getAttackType() === PBTypes.AttackVals.RANGE ||
+            ctx.turn > model.first
+        ) {
+            return decided;
+        }
+        ctx.calls += 1;
+        const matrix = this.deps.grid.getMatrix();
+        const context: IDecisionContext = {
+            grid: this.deps.grid,
+            matrix,
+            unitsHolder: this.deps.unitsHolder,
+            pathHelper: this.deps.pathHelper,
+            decisionPathCatalog: createDecisionPathCatalog(this.deps.grid, this.deps.pathHelper, unit, matrix),
+            attackHandler: this.deps.attackHandler,
+            fightProperties: this.deps.fightProperties,
+            decisionOrigin: "rollout",
+        };
+        const candidates = enumerateCandidates(unit, context, decided, REPLY_ENUMERATION).candidates;
+        if (candidates.length < 2) return decided;
+        const seed = replySeed(ctx.seedBase, ctx.r, ctx.calls);
+        const snapshot = snapshotBattle(this.deps.unitsHolder, this.deps.grid, this.deps.fightProperties);
+        const savedStats = this.deps.captureDamageStats();
+        const restoreAuxiliaryState = this.deps.captureAuxiliaryState?.();
+        const savedRandom = captureDeterministicRandomState();
+        const saved = {
+            finishedSim: this.finishedSim,
+            finishedWinningTeam: this.finishedWinningTeam,
+            rolloutEnemyTeam: this.rolloutEnemyTeam,
+            activeUnitId: this.deps.getActiveUnitId(),
+            turnsTotal: this.counters.rolloutTurnsTotal,
+            turnLimit: this.rolloutTurnLimit,
+        };
+        const undo = (): void => {
+            restoreBattle(snapshot, this.deps.unitsHolder, this.deps.grid, this.deps.fightProperties);
+            this.deps.restoreDamageStats(savedStats);
+            restoreAuxiliaryState?.();
+            this.finishedSim = saved.finishedSim;
+            this.finishedWinningTeam = saved.finishedWinningTeam;
+            this.rolloutEnemyTeam = saved.rolloutEnemyTeam;
+            this.deps.setActiveUnitId(saved.activeUnitId);
+        };
+        let cost = 0;
+        let choice = 0;
+        // The nested games play the script, with no budget or deadline of their own (rollout.zig: a fresh Control); the
+        // outer rollout pays for them after the turn.
+        this.replyModel = null;
+        this.rolloutTurnLimit = null;
+        try {
+            // Every candidate scored by the leaf after its own move (rollout.zig: horizon leaf, rollout 0).
+            const leaf: number[] = [];
+            for (const cand of candidates) {
+                leaf.push(this.rollout(unit, cand, seed, 0, "leaf", null, 0));
+                undo();
+                cost += 1;
+            }
+            // The script's move and the best others by the leaf (first on ties), played REPLY_ROLLOUTS times.
+            const short = [0];
+            while (short.length < REPLY_SHORTLIST) {
+                let best = -1;
+                for (let i = 1; i < leaf.length; i += 1) {
+                    if (short.includes(i) || leaf[i] === -Infinity) continue;
+                    if (best < 0 || leaf[i] > leaf[best]) best = i;
+                }
+                if (best < 0) break;
+                short.push(best);
+            }
+            if (short.length >= 2) {
+                const means = short.map((index) => {
+                    let sum = 0;
+                    for (let r = 0; r < REPLY_ROLLOUTS; r += 1) {
+                        const before = this.counters.rolloutTurnsTotal;
+                        const value = this.rollout(unit, candidates[index], seed, r, "turns", null, model.horizon);
+                        cost += this.counters.rolloutTurnsTotal - before;
+                        undo();
+                        // scoreCandidates: a rejected candidate's remaining rollouts are skipped.
+                        if (value === -Infinity || Number.isNaN(value)) return -Infinity;
+                        sum += value;
+                    }
+                    return sum / REPLY_ROLLOUTS;
+                });
+                let best = 0;
+                for (let j = 1; j < means.length; j += 1) if (means[j] > means[best]) best = j;
+                if (best !== 0 && means[best] - means[0] > REPLY_GATE) choice = short[best];
+            }
+        } finally {
+            this.replyModel = model;
+            this.rolloutTurnLimit = saved.turnLimit;
+            undo();
+            restoreDeterministicRandomState(savedRandom);
+            this.counters.rolloutTurnsTotal = saved.turnsTotal;
+        }
+        ctx.cost += cost;
+        return choice === 0 ? decided : [...candidates[choice].actions];
     }
     private simAdvance(): void {
         this.advanceQueue();

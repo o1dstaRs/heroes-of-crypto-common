@@ -42,6 +42,7 @@ import { DamageStatisticHolder, type IDamageStatisticHolderSnapshot } from "../s
 import { deserializeState } from "../session_state/state_codec";
 
 import { decideStrategyTurn } from "./decide_turn";
+import type { FinalistPassOutcome } from "./finalist_pass";
 import { lavaRouteSeat } from "./lava_route_search";
 import { createA19ResearchStrategy, type A19ResearchStrategyFactory } from "./research_strategy";
 import { createBattleSearchDeps } from "./search_deps";
@@ -151,6 +152,7 @@ export class BotSeatBrain {
     private activeUnitId = "";
     private leftRoster: Array<[number, number]> = [];
     private rightRoster: Array<[number, number]> = [];
+    private lastFinalistPass?: FinalistPassOutcome;
     public constructor(
         private readonly seed: IBotSeatBrainSeed,
         options: IBotSeatBrainOptions,
@@ -257,6 +259,7 @@ export class BotSeatBrain {
         }
     }
     private decideRestored(team: TeamType, state: string): IBotSeatBrainDecision {
+        this.lastFinalistPass = undefined;
         this.restore(state);
         if (this.phase !== LIVE_PLAY_PHASE || !this.activeUnitId) {
             throw new Error("no_active_turn");
@@ -279,8 +282,11 @@ export class BotSeatBrain {
             searchApplies
                 ? {
                       profile: this.seed.profile,
-                      search: (unit, version, incumbent, context, profile) =>
-                          this.search.search(unit, version, incumbent, context, profile),
+                      search: (unit, version, incumbent, context, profile) => {
+                          const decision = this.search.search(unit, version, incumbent, context, profile);
+                          if (decision.searched) this.lastFinalistPass = this.search.driver?.finalistPass;
+                          return decision;
+                      },
                   }
                 : undefined,
         );
@@ -309,6 +315,10 @@ export class BotSeatBrain {
      */
     public get searchClockCuts(): number {
         return (this.search.driver as { readonly clockCuts?: number } | undefined)?.clockCuts ?? 0;
+    }
+    /** How the last decided turn's finalist pass ended (./finalist_pass.ts); undefined when it had none. */
+    public get finalistPass(): FinalistPassOutcome | undefined {
+        return this.lastFinalistPass;
     }
     private searchEnabled(seat: IBotSeatBrainSeat, strategyVersion: string): boolean {
         return strategyVersion === BOT_SEARCH_AI_VERSION && seat.search;

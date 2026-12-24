@@ -691,7 +691,9 @@ export const V08_A19_SOURCE_LEDGER = Object.freeze([
         // the bank's fallback checks changes.
         // Profile v40 adds the advance toward the main fight to neutral-barrel deliberation.
         // The shooter pin tie-break runs after the deep comparison and survives material arbitration.
-        sha256: "075da25dd1cc0244656ffa15278af8caf49b94eaa60c9d16baf7097c22cf8704" as const,
+        // Re-pinned for the bot seat's finalist pass (docs/finalist_pass_adoption.md): a search that is not asked to keep
+        // what it scored decides exactly as before; the pass's rollouts have their own methods.
+        sha256: "100753623fcd22ef0454ae005489f4097d10271ac502ee9d15416e0ca860de4f" as const,
     }),
     Object.freeze({
         role: "unit-support-setup" as const,

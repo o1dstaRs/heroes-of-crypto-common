@@ -60,6 +60,12 @@ its banks and later read their per-candidate completed rollouts, was removed on 
 A request the library refuses ("unsupported request") marks the root; a rollout it cannot play refuses that bank only;
 either way the bank runs in TypeScript from the untouched state.
 
+A bot seat's finalist pass ([its adoption](finalist_pass_adoption.md)) is the exception. Its banks
+(`SearchDriver.scoreFinalists`: one candidate a bank, on a root of their own) carry the request's `reply`, with which
+the opponent looks ahead in the rollouts, and need a library that plays it (`buildInfo.replyModel`, else the bank is
+refused as `reply_model`). With native rollouts on, a refused bank drops the pass and the ladder's move is played;
+nothing falls back to TypeScript. `0` and `shadow` play these banks in TypeScript (`SearchDriver.replyLookahead`).
+
 Every step of the native path that touches TypeScript only reads: the backend's one-time load (the bridge and its
 self-test, the manifests and their pre-checks), and each root's pre-check and export. The TypeScript search goes on from
 the same state, so a step that drew from the seeded source, moved the deterministic uuid sequence or changed the board
@@ -94,11 +100,15 @@ The leftover random stream and active unit of the last rollout are not reproduce
 (both seats on the bot seat's deep-fit search in the server's bot-search environment, offline deterministic work) once
 per mode in `NATIVE_MODES` (default `0,1`) and compares every searched decision, its rollout turns, the winner and the
 laps; `NATIVE_MODES=shadow` compares every bank rollout by rollout. `KEEP` picks the creatures that keep their cards
-(presets `B13`, `B14`, `B15`, `B14C`, `B15C`, `ALL`, `NONE`), `LIVE=1` runs the live code path, `BUDGET_STRESS=1` cuts the
-deep search's budget to a third.
+(presets `B13`, `B14`, `B15`, `B14C`, `B15C`, `ALL`, `NONE`), `LIVE=1` runs the live code path, `SEAT=1` plays the bot
+seat's whole ladder and its finalist pass in place of the deep-fit search, `BUDGET_STRESS=1` cuts the deep search's
+budget to a third.
 
-Shadow mode with `HOC_NATIVE_FIXTURE_DIR` and `LIVE=1` regenerates the library's self-test fixture: on seed 24300000
-(`KEEP=B13`, rate 0.4) it reproduces `zig/src/selftest/{state,requests,expected}.json` byte for byte.
+Shadow mode with `HOC_NATIVE_FIXTURE_DIR` and `LIVE=1` writes a new self-test fixture from the first root it can use
+(`zig/src/selftest/{state,requests,expected}.json` came from seed 24300000 with `KEEP=B13`, rate 0.4; newer creature
+values and policies record another board there). `scripts/record_finalist_fixture.ts` records
+`zig/src/selftest/finalist`, a bank of the finalist pass on the live turn in `test/fixtures/bot_seat`; `zig build test`
+replays both.
 
 ## Keeping the port in step
 

@@ -55,6 +55,7 @@ import { FightStateManager } from "../fights/fight_state_manager";
 import type { TeamType } from "../generated/protobuf/v1/types_gen";
 import { captureDeterministicRandomState, restoreDeterministicRandomState } from "../utils/lib";
 import type { INativeHarness } from "./lookahead";
+import type { ISearchReplyModel } from "./search_reply_model";
 import type { SearchSelectionBounds } from "./search_selection_bounds";
 import { DEFAULT_V07_VALUE_WEIGHTS } from "./v0_7_value_weights";
 
@@ -204,8 +205,11 @@ export interface INativeEngine {
     rollouts(state: INativeStateHandle, request: object, deadlineNs?: bigint): INativeRolloutCallResult;
     rolloutPairs(): INativePairRecord[];
     scopeManifest(policy?: string): unknown;
-    /** the commit the library was built from ("-dirty" with local zig/ changes) */
-    readonly buildInfo: { readonly commonSha: string };
+    /**
+     * `commonSha`: the commit the library was built from ("-dirty" with local zig/ changes). `replyModel` 1: it plays a
+     * request's `reply` (./search_reply_model.ts).
+     */
+    readonly buildInfo: { readonly commonSha: string; readonly replyModel?: number };
 }
 
 export interface INativePairFlags {
@@ -255,6 +259,8 @@ export interface INativeRolloutBackend {
      * (NATIVE_SWITCHES): sent per team, and their environment keys leave the environment check. Absent: none.
      */
     readonly switchesRead?: ReadonlySet<string>;
+    /** The library plays a finalist pass's reply model. Absent: it does not, and a bank that needs one is refused. */
+    readonly playsReplies?: boolean;
 }
 
 export interface IBridgeModule {
@@ -387,6 +393,7 @@ function nativeRolloutBackendFor(engine: INativeEngine, modules: INativeRolloutM
     return Object.freeze({
         engine,
         switchesRead,
+        playsReplies: engine.buildInfo.replyModel === 1,
         flags: Object.freeze({
             played: bridge.HOC_PAIR_PLAYED,
             skippedIllegal: bridge.HOC_PAIR_SKIPPED_ILLEGAL,
@@ -856,6 +863,8 @@ export interface INativeBankInput {
     turnsBefore: number;
     deadlineAt: number | null;
     reuse?: { readonly cache: NativeRolloutReuse; readonly root: string };
+    /** The reply model of a finalist pass's bank; absent: both sides play their script. */
+    reply?: ISearchReplyModel;
 }
 
 export interface INativeBankResult {
@@ -902,6 +911,7 @@ export function runNativeBank(
         summonIds: input.harness.summonIds,
         // Named only when the harness names it, so a "match" harness sends the request it always sent.
         ...(input.harness.engine !== undefined ? { engine: input.harness.engine } : {}),
+        ...(input.reply ? { reply: { horizon: input.reply.horizon, first: input.reply.first } } : {}),
     };
     const deadlineNs = (): bigint =>
         input.deadlineAt === null
@@ -1363,20 +1373,25 @@ export const nativeFixtureWritten = (): string | undefined => fixtureWritten;
 /**
  * The self-test fixture (zig/src/selftest/{state,requests,expected}.json): the first root whose stock (antithetic R2)
  * and deep (plain R8) H64 banks both matched in one call each, with at least three candidates; the expected records are
- * TypeScript's. Stock and deep search the same board from separate roots, matched by the export.
+ * TypeScript's. Stock and deep search the same board from separate roots, matched by the export. A finalist pass's bank
+ * (a request with `reply`) is a fixture of its own (selftest/finalist, scripts/record_finalist_fixture.ts).
  */
-export function offerNativeFixtureBank(root: NativeRootScope, request: { chance?: string }, expected: object): void {
+export function offerNativeFixtureBank(
+    root: NativeRootScope,
+    request: { chance?: string; reply?: object },
+    expected: object,
+): void {
     const dir = process.env[NATIVE_FIXTURE_DIR_ENV];
     if (!dir || fixtureWritten || !root.json) return;
-    const kind = request.chance === "antithetic" ? "stock" : "deep";
-    if (!pendingFixture || pendingFixture.json !== root.json) {
+    const kind = request.reply ? "finalist" : request.chance === "antithetic" ? "stock" : "deep";
+    if (kind === "finalist" || !pendingFixture || pendingFixture.json !== root.json) {
         pendingFixture = { json: root.json, kinds: [], requests: [], expected: [] };
     }
     if (pendingFixture.kinds.includes(kind)) return;
     pendingFixture.kinds.push(kind);
     pendingFixture.requests.push(request);
     pendingFixture.expected.push(expected);
-    if (pendingFixture.kinds.length < 2) return;
+    if (kind !== "finalist" && pendingFixture.kinds.length < 2) return;
     mkdirSync(dir, { recursive: true });
     writeFileSync(`${dir}/state.json`, pendingFixture.json);
     writeFileSync(`${dir}/requests.json`, JSON.stringify(pendingFixture.requests));

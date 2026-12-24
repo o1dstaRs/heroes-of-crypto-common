@@ -28,6 +28,7 @@ const rng_mod = @import("rng.zig");
 const uuid = @import("uuid.zig");
 const v08policy = @import("v08/policy.zig");
 const v08util = @import("v08/util.zig");
+const v08cand = @import("v08/cand.zig");
 const scope = @import("scope.zig");
 const Rng = rng_mod.Rng;
 
@@ -233,6 +234,19 @@ pub const Candidate = struct {
     actions: []const rec.Action,
 };
 
+/// The reply model of a finalist pass's rollouts (the bot seat's second search pass, src/simulation/search_reply_model.ts):
+/// an enemy of the root actor that is no shooter, whose v0.8 script decides in one of the rollout's first `first` turns,
+/// replaces the script's move with a short look-ahead. Its candidates (cand.zig, REPLY_OPTIONS) are each applied and
+/// scored by the leaf, the script's move and the five best others are played twice for `horizon` further unit-turns on
+/// the script, and the best replaces the script's move when it leads by REPLY_GATE. The nested games run on a copy of
+/// the rollout's state, so the rollout itself is not touched, and each of their unit-turns (and leaf-scored candidates)
+/// counts as a rollout turn. SearchDriver.replyLookahead (search_driver.ts) is the TypeScript twin.
+pub const ReplyModel = struct {
+    horizon: u32,
+    /// Only in the rollout's first this many unit-turns after the candidate.
+    first: u32,
+};
+
 pub const Request = struct {
     actor: u8,
     seed_base: f64,
@@ -282,6 +296,8 @@ pub const Request = struct {
     bank: Bank = .{},
     /// Certified completed samples from an earlier pass over this exact root and request policy.
     reuse_rows: []const ReuseRow = &.{},
+    /// The enemy looks ahead in these rollouts (absent: it plays its script).
+    reply: ?ReplyModel = null,
 };
 
 /// A finite played pair that left both allocation counters unchanged. The caller establishes
@@ -616,6 +632,13 @@ const Session = struct {
     winner: i32 = -1,
     /// The policy calls of this rollout (Request.drop_decisions).
     decisions: u32 = 0,
+    /// ReplyModel: the current rollout's index, root team, unit-turns played and look-aheads made, and the nested work
+    /// of the current unit-turn, which rolloutBody counts as rollout turns.
+    reply_r: u32 = 0,
+    reply_acting: u8 = 0,
+    reply_turn: u32 = 0,
+    reply_calls: u32 = 0,
+    reply_cost: u64 = 0,
 };
 
 inline fn productive(a: rec.Action) bool {
@@ -712,6 +735,9 @@ fn simPlayTurn(s: *State, ui: u8, req: *const Request, sim: *Sim, ses: *Session,
             ses.decisions += 1;
             if ((ses.decisions *% 0x85ebca6b) % req.drop_decisions == 0) decision.n = 0;
         }
+        if (req.reply) |model| {
+            if (decide == v08policy.decideV08) try replyLookahead(s, ui, model, req, ses, &decision);
+        }
     }
     if (trace) |t| t.f(t.ctx, .decide, s, .{ .decide = .{ .unit = ui, .out = decision.slice() } }, true);
     var did = false;
@@ -723,6 +749,116 @@ fn simPlayTurn(s: *State, ui: u8, req: *const Request, sim: *Sim, ses: *Session,
     if (!sim.finished and s.active == ui) {
         if (!sim.apply(s, .{ .end_turn = .{ .unit = ui, .reason = .manual } })) s.active = -1;
     }
+}
+
+/// The look-ahead's candidate caps (search_reply_model.ts REPLY_ENUMERATION), its short list, the rollouts of each
+/// listed candidate and the lead that replaces the script's move.
+const REPLY_OPTIONS = v08cand.Options{ .max_moves = 6, .max_melee = 10, .max_shots = 6, .max_throws = 4, .enrich = true };
+const REPLY_SHORTLIST = 6;
+const REPLY_ROLLOUTS = 2;
+const REPLY_GATE = 0.03;
+threadlocal var reply_scratch: State = undefined;
+
+/// The nested games' seed: (seedBase * 0x9e3779b1 + r * 0x27d4eb2f + call * 0x85ebca6b) >>> 0, call counting from 1.
+pub fn replySeed(seed_base: f64, r: u32, call: u32) u32 {
+    return (toUint32(seed_base) *% 0x9e3779b1) +% (r *% 0x27d4eb2f) +% (call *% 0x85ebca6b);
+}
+
+fn replyLookahead(s: *State, ui: u8, model: ReplyModel, req: *const Request, ses: *Session, decision: *ai.Decision) Error!void {
+    if (decision.n == 0) return;
+    const u = &s.units[ui];
+    if (u.team == ses.reply_acting or u.attack_type == st.AttackType.RANGE or ses.reply_turn > model.first) return;
+    ses.reply_calls += 1;
+    var c: ai.Ctx = undefined;
+    ai.initCtxInto(&c, s, ui);
+    var set: v08cand.Set = undefined;
+    const saved_unsupported = v08util.unsupported;
+    v08util.unsupported = false;
+    v08cand.enumerate(&c, decision, REPLY_OPTIONS, &set);
+    const refused = v08util.unsupported or set.incomplete;
+    v08util.unsupported = saved_unsupported;
+    // A list the port cannot trust refuses the bank.
+    if (refused) return error.UnsupportedPolicy;
+    if (set.n < 2) return;
+    const saved_battle = v08util.battle;
+    defer v08util.battle = saved_battle;
+
+    var cands: [v08cand.MAX]Candidate = undefined;
+    for (set.slice(), 0..) |*x, i| cands[i] = .{ .incumbent = i == 0, .actions = x.d.slice() };
+    var pairs: [v08cand.MAX * REPLY_ROLLOUTS][2]u32 = undefined;
+    for (0..set.n) |i| pairs[i] = .{ @intCast(i), 0 };
+    var req2 = req.*;
+    req2.actor = ui;
+    req2.chance = .plain;
+    req2.horizon = .leaf;
+    req2.candidates = cands[0..set.n];
+    req2.pairs = pairs[0..set.n];
+    req2.turn_budget = null;
+    req2.bank = .{ .skip_after_illegal = true, .summon_per_rollout = req.bank.summon_per_rollout };
+    req2.reuse_rows = &.{};
+    req2.summon_sequence = null;
+    req2.uuid_sequence = null;
+    req2.drop_decisions = 0;
+    // The nested games play the script.
+    req2.reply = null;
+    req2.seed_base = @floatFromInt(replySeed(req.seed_base, ses.reply_r, ses.reply_calls));
+    var leaf: [v08cand.MAX]f64 = undefined;
+    var ctl: Control = .{};
+    const got = try run(s, &reply_scratch, &req2, leaf[0..set.n], &ctl);
+    ses.reply_cost += got;
+    if (got != set.n) return error.UnsupportedPolicy;
+    // The script's move and the five best others by the leaf (first on ties).
+    var short: [REPLY_SHORTLIST]u32 = undefined;
+    short[0] = 0;
+    var k: usize = 1;
+    var taken: [v08cand.MAX]bool = @splat(false);
+    while (k < REPLY_SHORTLIST) : (k += 1) {
+        var best: ?usize = null;
+        for (1..set.n) |i| {
+            if (taken[i] or leaf[i] == -std.math.inf(f64)) continue;
+            if (best == null or leaf[i] > leaf[best.?]) best = i;
+        }
+        const b = best orelse break;
+        taken[b] = true;
+        short[k] = @intCast(b);
+    }
+    if (k < 2) return;
+    var n_pairs: usize = 0;
+    for (0..k) |j| {
+        for (0..REPLY_ROLLOUTS) |r| {
+            pairs[n_pairs] = .{ short[j], @intCast(r) };
+            n_pairs += 1;
+        }
+    }
+    req2.horizon = .turns;
+    req2.turns = model.horizon;
+    req2.pairs = pairs[0..n_pairs];
+    var vals: [REPLY_SHORTLIST * REPLY_ROLLOUTS]f64 = undefined;
+    var ctl2: Control = .{};
+    const got2 = try run(s, &reply_scratch, &req2, vals[0..n_pairs], &ctl2);
+    ses.reply_cost += ctl2.turns;
+    if (got2 != n_pairs) return error.UnsupportedPolicy;
+    // scoreCandidates' means: a rollout that rejected the candidate (-Infinity) ends it, and the bank skips (NaN) its
+    // remaining pairs; such a candidate's mean is -Infinity.
+    var means: [REPLY_SHORTLIST]f64 = undefined;
+    for (0..k) |j| {
+        var sum: f64 = 0;
+        for (0..REPLY_ROLLOUTS) |r| {
+            const x = vals[j * REPLY_ROLLOUTS + r];
+            if (std.math.isNan(x) or x == -std.math.inf(f64)) {
+                sum = -std.math.inf(f64);
+                break;
+            }
+            sum += x;
+        }
+        means[j] = sum / REPLY_ROLLOUTS;
+    }
+    var best: usize = 0;
+    for (1..k) |j| {
+        if (means[j] > means[best]) best = j;
+    }
+    if (best == 0 or !(means[best] - means[0] > REPLY_GATE)) return;
+    v08util.copyDecision(decision, &set.items[short[best]].d);
 }
 
 /// SearchDriver.recoverNoopTurn, for every unit (the mindless one too: no retry here): advanceTowardEnemyAction when it
@@ -814,6 +950,10 @@ fn rolloutBody(s: *State, req: *const Request, cand: *const Candidate, r: u32, c
     const actor = req.actor;
     s.active = @intCast(actor);
     const acting = s.units[actor].team;
+    ses.reply_r = r;
+    ses.reply_acting = acting;
+    ses.reply_turn = 0;
+    ses.reply_calls = 0;
     const start_lap = s.fight.lap;
 
     // ply 0: the candidate itself
@@ -860,9 +1000,11 @@ fn rolloutBody(s: *State, req: *const Request, cand: *const Candidate, r: u32, c
             s.active = -1;
             continue;
         }
+        ses.reply_turn += 1;
+        ses.reply_cost = 0;
         try simPlayTurn(s, ui, req, sim, ses, enemy_team);
         turns += 1;
-        ctl.turns += 1;
+        ctl.turns += 1 + ses.reply_cost;
         if (req.horizon == .reply and s.units[ui].team == enemy_team) break;
     }
     if (ctl.expired()) return null;

@@ -39,7 +39,8 @@ import { hocWasmEngine, instantiateHocWasm } from "./wasm_bridge";
 /**
  * The slowest engine a brain may search on: twice the rollout speed the production ladder needs to reach its turn
  * budget before its clock (about 10.3 rollout turns per ms). The decision's own TypeScript (restoring the state,
- * expanding the root, the pre-checks) takes the other half.
+ * expanding the root, the pre-checks) takes the other half. The finalist pass after the ladder spends what the clock has
+ * left, as on the server: a slow engine drops some passes and keeps the ladder's moves.
  */
 export const WASM_BRAIN_MIN_TURNS_PER_MS = (2 * ZIG_BOT_SEARCH_ROLLOUT_TURNS) / ZIG_BOT_SEARCH_TIME_MS;
 

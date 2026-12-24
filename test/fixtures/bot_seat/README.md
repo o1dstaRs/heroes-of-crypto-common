@@ -11,3 +11,6 @@ decision.
 `zig/ffi/wasm_brain_smoke.ts` requires the WebAssembly engine to reproduce the native one on them. Re-record it when the
 restart state's format or the bot's decisions change on purpose (the server's `bot_brain_parity.test.ts` checks the
 live session itself).
+
+`live_turn.ts` runs a check inside the first recorded turn, after the bot seat's stock search of it: the tests of the
+finalist pass and `scripts/record_finalist_fixture.ts` use it.

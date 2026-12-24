@@ -292,6 +292,14 @@ exact doubles.
   left both ID counters unchanged. Zig checks the live counters and budget at the pair, then credits
   its original logical turns. A hit sets bit 8 in the played pair's flags. The Bun bridge exposes the
   bit as `reused` alongside the ordinary played flag. Older ABI 3 libraries ignore the top-level hint.
+- `reply` (`{ "horizon": 4, "first": 6 }`, whole numbers from 1 to 1000; absent or null: off) is the reply model of a
+  bot seat's finalist pass (`src/simulation/search_reply_model.ts`, `rollout.zig` ReplyModel). In the rollout's first
+  `first` unit-turns after the candidate, an enemy of the actor that is no shooter and plays v0.8 looks ahead before it
+  moves: its candidates are applied and scored by the leaf, its script's move and the five best others are played twice
+  for `horizon` further unit-turns, and the best replaces the script's move when it leads by more than 0.03. These games
+  run on a copy of the state with their own seeds, and each of their unit-turns counts as a rollout turn, so the budget
+  and the deadline cover them. A build that plays it reports `replyModel` 1 in its build info; an older ABI 3 library
+  ignores the field and would play ordinary rollouts, so a caller must check `replyModel` first.
 - `engine`: `match` (default) reproduces runMatch's engine path; `server` the server's bot-seat deps
   (play_session.ts createBotSearchDeps: the known-paths provider, a full stat refresh and an aggression rebuild before
   every move and approach, the server's routes, damage laps marked by damage > 0 only). `server` needs
@@ -489,7 +497,8 @@ ABI, was built from another common commit (a development build says "unknown"), 
 - `hoc_self_test`: a compiled-in root and two banks on it (`src/selftest/`), the stock bank (antithetic R2) and the deep
   bank (plain R8), both H64 with the v2 leaf, exact terminals, v0.8 on both seats and `bank` semantics; every pair's
   value and material bit for bit, turns, flags, summon counters and winner, and each call's turns and stop, against the
-  records TypeScript's scoreCandidates produced on that root.
+  records TypeScript's scoreCandidates produced on that root. (`src/selftest/finalist/` holds a finalist pass's bank for
+  `zig build test` only; it is not compiled into the library.)
 
 `runHocSelfTest({ path, commonSha })` returns the report (`ok`, `reason`, `buildInfo`, the exp mismatches, the fixture
 result): a deploy runs it on the host with `bun -e` before pointing `HOC_SIM_LIB` at a new library.
@@ -547,11 +556,14 @@ engine under `WASM_BRAIN_MIN_TURNS_PER_MS`: twice the speed at which the product
 (`ZIG_BOT_SEARCH_ROLLOUT_TURNS`) before its clock (`ZIG_BOT_SEARCH_TIME_MS`), about 10.3 rollout turns per ms. A slower
 machine would stop the ladder shallower and play a weaker bot. `createWasmBotSeatBrain(seed)` is common's `BotSeatBrain`
 on the production host (`createHostBotSeatSearchDriver` with `PRODUCTION_BOT_SEAT_SEARCH_HOST` and the server's native
-harness); `brain.searchClockCuts` counts the decisions the clock still stopped before the budget.
+harness); `brain.searchClockCuts` counts the decisions the clock still stopped before the budget. The search ends with
+the finalist pass when the clock leaves time for it (`brain.finalistPass` tells how it ended), so a slower machine drops
+some passes and keeps the ladder's moves.
 
 `bun zig/ffi/wasm_brain_smoke.ts [hocsim.wasm]` decides the recorded live turns in `test/fixtures/bot_seat` on the
-production ladder with the shared library and with the module (one process each) and requires the same decisions. On
-2026-12-13 (M4 Max) the module's decisions took 55-125 ms against 44-96 ms native, all three identical.
+production ladder with the shared library and with the module (one process each) and requires the same decisions and
+passes. On 2026-12-13 (M4 Max), before the finalist pass, the module's decisions took 55-125 ms against 44-96 ms native,
+all three identical; with the pass 101-243 ms against 83-189 ms, all three identical (2026-12-24).
 
 ## How it is checked
 
@@ -772,7 +784,8 @@ by a flat binary one.
    manifest and the TypeScript pre-check follow it; a new kind of refusal also needs a line in `ffi/precheck.ts`, and
    the pre-check comparison (a passed root the library refuses is a miss) shows a missing one. A rule change that moves
    a rollout of the self-test fixture fails `zig build test`: regenerate `src/selftest/` from TypeScript's records of the
-   same banks (the scoreCandidates shadow comparison writes them; there is no committed generator yet).
+   same banks (the scoreCandidates shadow comparison writes them, `docs/native_rollouts.md`), and
+   `src/selftest/finalist/` with `scripts/record_finalist_fixture.ts`.
 
 ## Known gaps of src/v08 (owner: the v0.8 port)
 
