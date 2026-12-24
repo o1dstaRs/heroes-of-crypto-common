@@ -82,9 +82,9 @@
         "ts-protoc-gen": "^0.15.0",
         "typescript": "^5.9.0"
     },
-    "packageManager": "bun@1.4.5",
+    "packageManager": "bun@1.5.0",
     "engines": {
-        "bun": ">=1.4.5",
+        "bun": ">=1.5.0",
         "node": ">=20.0.0"
     },
     "publishConfig": {
