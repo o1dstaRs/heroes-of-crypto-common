@@ -35,13 +35,19 @@ names the goals it advances and reports the scorecard metric before and after.
 
 ## Formatting and test workers
 
-Use `bun fmt --no-script <paths>` for targeted formatting and add `--check` for a read-only check.
-Do not invoke Prettier separately. `--no-script` avoids running this package's whole-source `fmt`
-script when you only intend to format your own files. Keep the required build and lint checks.
+Linting, formatting and type checking are built into Bun 1.5: there is no ESLint, Prettier or `tsc` step. The lint
+rules live in `bunfig.toml`. For the files you changed, run `bun lint --no-script --fix <paths>`, then
+`bun fmt --no-script <paths>` (add `--check` for a read-only check). `--no-script` skips the package script of the
+same name, which covers the whole source. Keep the required `bun run lint` and `bun run typecheck` checks.
+The `typescript` package is still installed for one offline tool, `src/simulation/a19_decision_audit.ts`.
+
+The pre-commit hook runs both tools on the staged version of each file. It never writes a file that also has unstaged
+changes: it names the file and stops the commit. Fix and stage that file yourself, and ignore the `git stash` advice in
+Bun's message, because stashing is not allowed in the shared tree.
 
 Set `HOC_TEST_WORKERS=2` when a shared workstation is busy. The test runner caps this override at the
 available cores and the existing local/CI limits, and rejects invalid counts. It also applies to tests
-started by the package build; the default remains up to 12 local workers and 2 CI workers.
+started by `bun run check`; the default remains up to 12 local workers and 2 CI workers.
 
 ## Focused verification before the final gate
 

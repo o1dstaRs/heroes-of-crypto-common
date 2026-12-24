@@ -24,9 +24,8 @@ jobs:
             - name: Lint
               run: bun run lint
 
-    # The dist build (`tsc -p tsconfig.build.json`) is what every deploy runs, and it is stricter than the
-    # tests: bun strips types, so a file that fails to compile still passes `bun run test`. A narrowing bug
-    # in a simulation script sailed through Lint + Test and broke a staging deploy at the build gate.
+    # Tests don't check types: Bun strips them, so a file with type errors still passes `bun run test`. A narrowing
+    # bug in a simulation script sailed through Lint + Test and broke a staging deploy at its gate.
     typecheck:
         name: Typecheck
         runs-on: ubuntu-latest
@@ -41,7 +40,7 @@ jobs:
             - name: Install dependencies
               run: bun install
 
-            - name: Typecheck (the dist build's compiler pass)
+            - name: Typecheck
               run: bun run typecheck
 
     test:

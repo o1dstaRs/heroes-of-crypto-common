@@ -68,7 +68,7 @@ test("only missing original indexes run, and the pool waits for durable asynchro
             { pairIndexes: [] },
         ),
     ).toEqual({ workersStarted: 0, workersRecycled: 0 });
-    expect(
+    await expect(
         runAiMetaWorkerPool(options, 1, resolveAiMetaFightProfile("a13"), () => {}, { pairIndexes: [2, 2] }),
     ).rejects.toThrow("duplicate");
 });

@@ -4,3 +4,80 @@
 # exceed Bun's 5000ms default when the machine is under parallel-build/CI load,
 # surfacing as spurious "timed out after 5000ms" failures. See test/setup_timeout.ts.
 preload = ["./test/setup_timeout.ts"]
+
+# `bun fmt` takes its style from .prettierrc.json, which editors read too.
+[fmt]
+sortPackageJson = true
+
+# `bun lint` runs Bun's recommended rules plus the ones below. `bun run lint` also checks the formatting.
+[lint]
+plugins = ["./scripts/lint_plugin.js"]
+ignorePatterns = ["/dist/", "/docs/", "/scripts/", "/src/generated/", "/zig/", "*.mjs"]
+
+[lint.rules]
+"local/class-members-together" = "error"
+
+# typescript-eslint's recommended rules. Bun reports most of them as warnings; here they fail the run.
+"@typescript-eslint/no-array-constructor" = "error"
+"@typescript-eslint/no-duplicate-enum-values" = "error"
+"@typescript-eslint/no-empty-object-type" = "error"
+"@typescript-eslint/no-explicit-any" = "error"
+"@typescript-eslint/no-extra-non-null-assertion" = "error"
+"@typescript-eslint/no-misused-new" = "error"
+"@typescript-eslint/no-namespace" = "error"
+"@typescript-eslint/no-non-null-asserted-optional-chain" = "error"
+"@typescript-eslint/no-require-imports" = "error"
+"@typescript-eslint/no-this-alias" = "error"
+"@typescript-eslint/no-unnecessary-type-constraint" = "error"
+"@typescript-eslint/no-unsafe-declaration-merging" = "error"
+"@typescript-eslint/no-unsafe-function-type" = "error"
+"@typescript-eslint/no-unused-expressions" = "error"
+"@typescript-eslint/no-wrapper-object-types" = "error"
+"@typescript-eslint/prefer-as-const" = "error"
+"@typescript-eslint/prefer-namespace-keyword" = "error"
+"@typescript-eslint/triple-slash-reference" = "error"
+
+"@typescript-eslint/ban-ts-comment" = [
+    "error",
+    { ts-ignore = "allow-with-description", ts-nocheck = true, ts-check = false, ts-expect-error = "allow-with-description" },
+]
+"@typescript-eslint/explicit-member-accessibility" = "error"
+"@typescript-eslint/no-unused-vars" = ["error", { argsIgnorePattern = "^_" }]
+"@typescript-eslint/no-useless-constructor" = "error"
+
+# A unit's stored geometry is the CENTRE of its W x H block, and its identity on the board is the ANCHOR (the
+# top-right cell). `getCellForPosition(gs, unit.getPosition())` names the cell that centre falls in, which IS the
+# anchor only while both sides are at most 2: a 2x1 / 1x2 centre lands exactly on a cell boundary and `floor`
+# breaks the tie towards the anchor. A body three cells deep centres on its MIDDLE cell, so the shortcut silently
+# returns the wrong cell. That reads so naturally as "the unit's cell" that it was written independently in a dozen
+# places across the engine, the server and the client. Ask the unit for `getBaseCell()`, or convert explicitly with
+# `GridMath.getFootprintAnchorForPosition(gs, position, width, height)`.
+"no-restricted-syntax" = [
+    "error",
+    { selector = "CallExpression[callee.property.name='getCellForPosition'] > CallExpression.arguments[callee.property.name='getPosition']", message = "A unit's position is its footprint CENTRE, not its anchor cell. Use unit.getBaseCell() (or GridMath.getFootprintAnchorForPosition) so a body deeper than 2 cells resolves to the right cell." },
+    { selector = "CallExpression[callee.name='getCellForPosition'] > CallExpression.arguments[callee.property.name='getPosition']", message = "A unit's position is its footprint CENTRE, not its anchor cell. Use unit.getBaseCell() (or getFootprintAnchorForPosition) so a body deeper than 2 cells resolves to the right cell." },
+    { selector = "CallExpression[callee.property.name='canBeAttackedByMelee'] > CallExpression.arguments[callee.property.name='isSmallSize']", message = "canBeAttackedByMelee's boolean form can only describe 1x1 or 2x2, so a rectangle is tested on cells it does not stand on and reads as melee-pinned where it is free. Pass the unit itself." },
+]
+
+# Style rules that Bun recommends and this package has never followed. Fixing what they find would mean editing the
+# frozen AI and research sources, whose hashes are recorded in the source ledgers.
+"no-constant-condition" = "off"
+"no-useless-assignment" = "off"
+"no-useless-escape" = "off"
+"prefer-const" = "off"
+"preserve-caught-error" = "off"
+
+# Mocks use `any`, and test helper classes may space their members.
+[[lint.overrides]]
+files = ["test/**"]
+rules = { "@typescript-eslint/no-explicit-any" = "off", "@typescript-eslint/no-unused-expressions" = "off", "local/class-members-together" = "off" }
+
+# A search or experiment whose rollback fails must stop, so its `finally` blocks throw on purpose.
+[[lint.overrides]]
+files = ["src/simulation/**"]
+rules = { "no-unsafe-finally" = "off" }
+
+# The second `select_doctrine` case is unreachable. The November 2026 study records pin this file's hash, so it stays.
+[[lint.overrides]]
+files = ["src/picks/pick_sim.ts"]
+rules = { "no-duplicate-case" = "off" }

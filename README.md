@@ -93,15 +93,19 @@ src/
 
 ## Develop
 
-Runtime: [Bun](https://bun.sh/) 1.5.0 or newer. Formatting is `bun fmt`, which reads `.prettierrc.json`.
+Runtime: [Bun](https://bun.sh/) 1.5.0 or newer. Linting, formatting and type checking are built into Bun: the lint
+rules live in `bunfig.toml`, the style in `.prettierrc.json`.
 
 ```sh
 bun install
 bun test                 # unit tests (bun:test)
-bun run lint             # eslint + sort-package-json + bun fmt --check
-bun run lint:fix         # auto-fix the above
-bun run build            # tests + tsc (tsconfig.build.json) -> dist, copy json/generated
+bun run lint             # bun lint, then bun fmt --check
+bun run lint:fix         # the same, fixing what it can
+bun run typecheck        # bun check (tsconfig.build.json)
+bun run check            # all of the above plus the tests
 ```
+
+There is no build step: the client, the server, the site and the MCP package all read `src` directly.
 
 ## Premium evidence collection
 
