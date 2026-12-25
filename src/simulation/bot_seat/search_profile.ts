@@ -12,11 +12,14 @@
 import type { TeamType } from "../../generated/protobuf/v1/types_gen";
 import { buildV08A13SearchEnvironment } from "../../ai/versions/v0_8_a13_profile";
 import { buildV08A19SearchEnvironment, V08_A19_CANDIDATE_ID } from "../../ai/versions/v0_8_a19_profile";
+import type { ISearchLeafNet } from "../fight_net";
 import type { ILookaheadDeps, INativeHarness } from "../lookahead";
 import type { ISearchMatchInfo, SearchDriver } from "../search_driver";
 import { createV08A13SearchDriver, withScopedAIEnvironment } from "../v0_8_a13_search";
 import { createV08A19SearchDriver } from "../v0_8_a19_search";
 import { createV08A19DeepFitSearchDriver } from "../v0_8_a19_deep_fit";
+
+import type { IBrainSearchLevel } from "./deepening_search";
 
 /*
  * The bot seat's search profile: its identity, its scoped AI environment and the stock and deep-fit driver factories.
@@ -119,6 +122,10 @@ export interface IBotSearchDriverOptions {
     nativeRolloutReuse?: boolean | TeamType;
     /** Play the finalist pass after the ladder (./finalist_pass.ts). A team limits the option to that research seat. */
     finalistPass?: boolean | TeamType;
+    /** The fight value net that judges the native rollouts (../fight_net.ts); absent: the search's own leaf. */
+    leafNet?: ISearchLeafNet;
+    /** The ladder after the stock search; absent: BRAIN_SEARCH_LEVELS (./deepening_search.ts). */
+    levels?: readonly IBrainSearchLevel[];
 }
 
 export type BotSeatSearchDriver = Pick<SearchDriver, "chooseDecision" | "onFightReady" | "onMatchEnd">;

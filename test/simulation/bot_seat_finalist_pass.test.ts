@@ -24,6 +24,7 @@ import { chooseFinalist, FINALIST_PASS, selectFinalists } from "../../src/simula
 import { SERVER_NATIVE_HARNESS } from "../../src/simulation/bot_seat/search_profile";
 import {
     createHostBotSeatSearchDriver,
+    FIGHT_NET_SUFFIX,
     FINALIST_PASS_SUFFIX,
     PRODUCTION_BOT_SEAT_SEARCH_HOST,
 } from "../../src/simulation/bot_seat/seat_search";
@@ -325,9 +326,9 @@ describe("the bot seat's search host", () => {
         FightStateManager.getInstance().reset();
     });
 
-    test("plays the pass by default, and says so in the search profile", () => {
-        const revision = (playsReplies: boolean, host = {}, options = {}) => {
-            setNativeRolloutBackendForTests({ playsReplies } as INativeRolloutBackend);
+    test("plays the pass by default and the fight net where it is on, and says so in the search profile", () => {
+        const revision = (library: Partial<INativeRolloutBackend>, host = {}, options = {}) => {
+            setNativeRolloutBackendForTests(library as INativeRolloutBackend);
             let profile: string | undefined;
             new BotSeatBrain(LIVE_TURNS.seed, {
                 driverFactory: (deps, match, version, search, seat) => {
@@ -347,14 +348,18 @@ describe("the bot seat's search host", () => {
             }).end();
             return profile!;
         };
-        const on = revision(true);
+        const library = { playsReplies: true, fightNet: "fvn-v1" };
+        const on = revision(library, { fightNet: false });
         expect(on.endsWith(FINALIST_PASS_SUFFIX)).toBe(true);
         const off = on.slice(0, -FINALIST_PASS_SUFFIX.length);
-        expect(revision(true, { finalistPass: false })).toBe(off);
-        expect(revision(true, {}, { finalistPass: false })).toBe(off);
-        expect(revision(true, { finalistPass: false }, { finalistPass: 2 })).toBe(on);
-        // A library that cannot play the look-ahead leaves the ladder alone.
-        expect(revision(false)).toBe(off);
+        expect(revision(library, { finalistPass: false, fightNet: false })).toBe(off);
+        expect(revision(library, { fightNet: false }, { finalistPass: false })).toBe(off);
+        expect(revision(library, { finalistPass: false, fightNet: false }, { finalistPass: 2 })).toBe(on);
+        expect(revision(library, { fightNet: true })).toBe(on + FIGHT_NET_SUFFIX);
+        expect(revision(library, { fightNet: false }, { leafNet: { id: 3, turns: 9 } })).toBe(on + FIGHT_NET_SUFFIX);
+        // A library that cannot play the look-ahead or has no net leaves the ladder alone.
+        expect(revision({ fightNet: "fvn-v1" }, { fightNet: false })).toBe(off);
+        expect(revision({ playsReplies: true }, { fightNet: true })).toBe(on);
     });
 
     test("a brain reports the last turn's pass, and none for a turn without a search", () => {

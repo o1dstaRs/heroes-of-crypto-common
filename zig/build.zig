@@ -42,8 +42,13 @@ pub fn build(b: *std.Build) void {
     // reactor with every hoc_* export. `zig build wasm -Drelease=true` writes zig-out/bin/hocsim.wasm.
     const wasm_mod = b.createModule(.{
         .root_source_file = b.path("src/ffi.zig"),
-        // Zig's baseline WebAssembly CPU (lime1): what every current browser runs. SIMD measured no faster (2026-12-13).
-        .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi }),
+        // Zig's baseline WebAssembly CPU (lime1) and SIMD, which evaluates the fight net 2.7 times as fast (2026-12-25).
+        // Every current browser has both; one without refuses the module, and its bots search on the server.
+        .target = b.resolveTargetQuery(.{
+            .cpu_arch = .wasm32,
+            .os_tag = .wasi,
+            .cpu_features_add = std.Target.wasm.featureSet(&.{.simd128}),
+        }),
         .optimize = optimize,
         .link_libc = true,
         .strip = true,

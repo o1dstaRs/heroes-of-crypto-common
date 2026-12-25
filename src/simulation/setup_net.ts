@@ -18,6 +18,18 @@
  * setup_value.test.ts keeps the two in step.
  */
 
+import {
+    gelu,
+    linear,
+    NetTensors,
+    netWeightCount,
+    norm,
+    softmax,
+    type ILinear,
+    type INorm,
+    type NetShape,
+} from "./net_math";
+
 /** A stack on the board as the fight starts. */
 export interface ISetupStack {
     creature: number;
@@ -84,8 +96,7 @@ const FACTIONS = ["Life", "Nature", "Chaos", "Might"];
 /** Rows of the creature, artifact 1, artifact 2, doctrine, upgrade, synergy and map tables. */
 const ROWS = [60, 20, 20, 4, 30, 48, 3];
 
-type Shape = readonly [name: string, rows: number, columns: number];
-const attentionShapes = (name: string, d: number, pair: number): Shape[] => [
+const attentionShapes = (name: string, d: number, pair: number): NetShape[] => [
     [`${name}.n1.weight`, 1, d],
     [`${name}.n1.bias`, 1, d],
     [`${name}.nk.weight`, 1, d],
@@ -108,7 +119,7 @@ const attentionShapes = (name: string, d: number, pair: number): Shape[] => [
     [`${name}.f.3.bias`, 1, d],
 ];
 /** The model's tensors in the order of its weights, with the training code's names. */
-export const setupNetOrder = (d: number, selfs: number, ownPair: number, outputs: number): Shape[] => [
+export const setupNetOrder = (d: number, selfs: number, ownPair: number, outputs: number): NetShape[] => [
     ["emb.weight", ROWS[0], d],
     ["num.0.weight", d, SETUP_NUMBERS],
     ["num.0.bias", 1, d],
@@ -133,7 +144,7 @@ export const setupNetOrder = (d: number, selfs: number, ownPair: number, outputs
     ["bias", 3, outputs],
 ];
 export const setupNetWeightCount = (d: number, selfs: number, ownPair: number, outputs: number): number =>
-    setupNetOrder(d, selfs, ownPair, outputs).reduce((sum, [, rows, columns]) => sum + rows * columns, 0);
+    netWeightCount(setupNetOrder(d, selfs, ownPair, outputs));
 
 /** A side as numbers, the larger stacks (amount x health) first; the same encoding as in training. */
 export interface IEncodedSetupSide {
@@ -218,26 +229,6 @@ export function encodeSetupSide(side: ISetupSide, to = emptyEncodedSetupSide()):
 
 // ---- the reference evaluation ----------------------------------------------------------------------------------------
 
-const erf = (x: number): number => {
-    const t = 1 / (1 + 0.3275911 * Math.abs(x));
-    const p =
-        ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) *
-        t *
-        Math.exp(-x * x);
-    return x < 0 ? p - 1 : 1 - p;
-};
-const gelu = (x: number): number => 0.5 * x * (1 + erf(x * Math.SQRT1_2));
-
-interface ILinear {
-    w: Float32Array;
-    b: Float32Array;
-    inputs: number;
-    outputs: number;
-}
-interface INorm {
-    w: Float32Array;
-    b: Float32Array;
-}
 interface IAttention {
     n1: INorm;
     nk: INorm;
@@ -260,26 +251,6 @@ export interface ISetupReading {
     kv: Float64Array[];
 }
 
-const linear = ({ w, b, inputs, outputs }: ILinear, x: ArrayLike<number>): Float64Array => {
-    const out = new Float64Array(outputs);
-    for (let i = 0; i < outputs; i++) {
-        let sum = b[i];
-        for (let j = 0; j < inputs; j++) sum += w[i * inputs + j] * x[j];
-        out[i] = sum;
-    }
-    return out;
-};
-const norm = ({ w, b }: INorm, x: Float64Array): Float64Array => {
-    const mean = x.reduce((sum, v) => sum + v, 0) / x.length;
-    const scale = 1 / Math.sqrt(x.reduce((sum, v) => sum + (v - mean) ** 2, 0) / x.length + 1e-5);
-    return x.map((v, i) => (v - mean) * scale * w[i] + b[i]);
-};
-const softmax = (scores: readonly number[]): number[] => {
-    const top = Math.max(...scores);
-    const exps = scores.map((s) => Math.exp(s - top));
-    const sum = exps.reduce((a, b) => a + b, 0);
-    return exps.map((e) => e / sum);
-};
 /** Blocked cells of one kind within 0.7 of the line between two centres, at most four, halved. */
 function blocked(ax: number, ay: number, bx: number, by: number, terrain: SetupTerrain, kind: number): number {
     const dx = bx - ax;
@@ -296,30 +267,18 @@ function blocked(ax: number, ay: number, bx: number, by: number, terrain: SetupT
 
 /** The reference: the same numbers as the native library's, in plain TypeScript. */
 export class SetupNet {
-    private readonly tensors = new Map<string, Float32Array>();
+    private readonly tensors: NetTensors;
     private readonly selfs: IAttention[];
     private readonly cross: IAttention;
     public constructor(private readonly model: ISetupNetModel) {
         const { width, selfs, ownPair, outputs, weights } = model;
-        let at = 0;
-        for (const [name, rows, columns] of setupNetOrder(width, selfs, ownPair, outputs)) {
-            this.tensors.set(name, weights.subarray(at, (at += rows * columns)));
-        }
-        if (at !== weights.length) throw new Error(`A setup net of ${weights.length} weights, not ${at}`);
+        this.tensors = new NetTensors(setupNetOrder(width, selfs, ownPair, outputs), weights);
         this.selfs = Array.from({ length: selfs }, (_, i) => this.attention(`selfs.${i}`));
         this.cross = this.attention("cross.0");
     }
-    private linear(name: string): ILinear {
-        const b = this.tensors.get(`${name}.bias`)!;
-        const w = this.tensors.get(`${name}.weight`)!;
-        return { w, b, outputs: b.length, inputs: w.length / b.length };
-    }
-    private norm(name: string): INorm {
-        return { w: this.tensors.get(`${name}.weight`)!, b: this.tensors.get(`${name}.bias`)! };
-    }
     private attention(name: string): IAttention {
-        const l = (part: string): ILinear => this.linear(`${name}.${part}`);
-        const n = (part: string): INorm => this.norm(`${name}.${part}`);
+        const l = (part: string): ILinear => this.tensors.linear(`${name}.${part}`);
+        const n = (part: string): INorm => this.tensors.norm(`${name}.${part}`);
         return {
             n1: n("n1"),
             nk: n("nk"),
@@ -393,7 +352,7 @@ export class SetupNet {
         const { stacks: n, creatures, numbers, places, side: bytes, left } = encodeSetupSide(side);
         const common = new Float64Array(d);
         const add = (name: string, row: number): void => {
-            const table = this.tensors.get(name)!;
+            const table = this.tensors.table(name);
             for (let e = 0; e < d; e++) common[e] += table[row * d + e];
         };
         add("side.0.weight", bytes[0]);
@@ -402,9 +361,9 @@ export class SetupNet {
         for (let kind = 0; kind < 6; kind++) add("aug.weight", kind * 5 + bytes[3 + kind]);
         for (let faction = 0; faction < 4; faction++) add("syn.weight", faction * 12 + bytes[9 + faction]);
         add("map.weight", bytes[13]);
-        const creature = this.tensors.get("emb.weight")!;
-        const num0 = this.linear("num.0");
-        const num2 = this.linear("num.2");
+        const creature = this.tensors.table("emb.weight");
+        const num0 = this.tensors.linear("num.0");
+        const num2 = this.tensors.linear("num.2");
         const reading: ISetupReading = {
             n,
             barrels: side.barrels,
@@ -428,9 +387,9 @@ export class SetupNet {
         return reading;
     }
     private pool(stacks: readonly Float64Array[]): number[] {
-        const z = stacks.map((x) => norm(this.norm("out"), x));
-        const w = this.tensors.get("w.weight")!;
-        const bias = this.tensors.get("w.bias")![0];
+        const z = stacks.map((x) => norm(this.tensors.norm("out"), x));
+        const w = this.tensors.table("w.weight");
+        const bias = this.tensors.table("w.bias")[0];
         const weights = softmax(z.map((v) => v.reduce((sum, value, e) => sum + value * w[e], bias)));
         const over = (f: (i: number, e: number) => number): number[] =>
             Array.from({ length: w.length }, (_, e) => z.reduce((sum, _v, i) => sum + f(i, e), 0));
@@ -451,10 +410,10 @@ export class SetupNet {
         const L = this.pool(this.attend(this.cross, left, right, line));
         const R = this.pool(this.attend(this.cross, right, left, (i, j) => line(j, i)));
         const head = (x: number[]): Float64Array =>
-            linear(this.linear("head.3"), linear(this.linear("head.0"), x).map(gelu));
+            linear(this.tensors.linear("head.3"), linear(this.tensors.linear("head.0"), x).map(gelu));
         const forward = head([...L, ...R]);
         const back = head([...R, ...L]);
-        const bias = this.tensors.get("bias")!;
+        const bias = this.tensors.table("bias");
         const { outputs } = this.model;
         return Array.from({ length: outputs }, (_, i) => forward[i] - back[i] + bias[map * outputs + i]);
     }

@@ -7,12 +7,25 @@
 //! and is antisymmetric in them up to a bias a map. What depends on one side only is a `Side`, so a setup search reads each
 //! imagined enemy once.
 //!
-//! All arithmetic is f32 with explicit vectors and fused multiply-adds in a fixed order, so every host gives the same bits.
+//! All arithmetic is net_math.zig's: every host gives the same bits.
 
 const std = @import("std");
-const builtin = @import("builtin");
 
-const alloc = if (builtin.cpu.arch.isWasm()) std.heap.wasm_allocator else std.heap.smp_allocator;
+const math = @import("net_math.zig");
+const alloc = math.allocator;
+const W = math.W;
+const V = math.V;
+const sp = math.sp;
+const ld = math.ld;
+const st = math.st;
+const mad = math.mad;
+const vtanh = math.vtanh;
+const vexp = math.vexp;
+const gelu = math.gelu;
+const sum8 = math.sum8;
+const Source = math.Source;
+const Linear = math.Linear;
+const Norm = math.Norm;
 
 /// Stacks a side (the most a placement allows).
 pub const MAX_STACKS = 14;
@@ -27,8 +40,6 @@ pub const MAX_OUTPUTS = 8;
 /// The kind of a lava cell in a terrain (the grid's own value); every other blocked cell counts as a stone.
 const LAVA = -3;
 
-const W = 8;
-const V = @Vector(W, f32);
 const MAX_WIDTH = 128;
 const HEADS = 4;
 const PAIR_HIDDEN = 24;
@@ -36,139 +47,6 @@ const PAIR_HIDDEN = 24;
 const ENEMY_PAIR = 11;
 const FREE = [_]usize{ 60, 20, 20, 4, 30, 48, 3 };
 
-inline fn sp(x: f32) V {
-    return @splat(x);
-}
-inline fn ld(p: [*]const f32) V {
-    return p[0..W].*;
-}
-inline fn st(p: [*]f32, v: V) void {
-    p[0..W].* = v;
-}
-inline fn mad(a: V, b: V, c: V) V {
-    return @mulAdd(V, a, b, c);
-}
-
-/// e^x with a relative error of about 1e-7.
-inline fn vexp(x0: V) V {
-    const x = @min(@max(x0, sp(-87.0)), sp(88.0));
-    const n = @round(x * sp(1.44269504088896341));
-    var r = mad(n, sp(-0.693359375), x);
-    r = mad(n, sp(2.12194440e-4), r);
-    var p = sp(1.9875691500e-4);
-    p = mad(p, r, sp(1.3981999507e-3));
-    p = mad(p, r, sp(8.3334519073e-3));
-    p = mad(p, r, sp(4.1665795894e-2));
-    p = mad(p, r, sp(1.6666665459e-1));
-    p = mad(p, r, sp(5.0000001201e-1));
-    p = mad(p, r * r, r) + sp(1.0);
-    const exponent: @Vector(W, i32) = @as(@Vector(W, i32), @trunc(n)) + @as(@Vector(W, i32), @splat(127));
-    return p * @as(V, @bitCast(exponent << @as(@Vector(W, u5), @splat(23))));
-}
-inline fn vtanh(x: V) V {
-    return sp(1.0) - sp(2.0) / (vexp(x + x) + sp(1.0));
-}
-/// x * Phi(x), with the error function of Abramowitz and Stegun 7.1.26 (error 1.5e-7).
-inline fn gelu(x: V) V {
-    const y = x * sp(0.70710678118654752);
-    const a = @abs(y);
-    const t = sp(1.0) / mad(a, sp(0.3275911), sp(1.0));
-    var p = sp(1.061405429);
-    p = mad(p, t, sp(-1.453152027));
-    p = mad(p, t, sp(1.421413741));
-    p = mad(p, t, sp(-0.284496736));
-    p = mad(p, t, sp(0.254829592));
-    const e = sp(1.0) - p * t * vexp(-(y * y));
-    return x * sp(0.5) * (sp(1.0) + @select(f32, y < sp(0.0), -e, e));
-}
-inline fn sum8(v: V) f32 {
-    // A fixed order: @reduce's may differ between hosts.
-    const a = @as([W]f32, v);
-    return ((a[0] + a[4]) + (a[2] + a[6])) + ((a[1] + a[5]) + (a[3] + a[7]));
-}
-
-/// The next weights of a flat list; `short` once it ran out.
-const Source = struct {
-    left: []const f32,
-    short: bool = false,
-    fn take(self: *Source, n: usize) []const f32 {
-        if (self.left.len < n) {
-            self.short = true;
-            return self.left[0..0];
-        }
-        defer self.left = self.left[n..];
-        return self.left[0..n];
-    }
-    fn copy(self: *Source, a: std.mem.Allocator, n: usize) ![]f32 {
-        const from = self.take(n);
-        const out = try a.alloc(f32, n);
-        @memset(out, 0);
-        @memcpy(out[0..from.len], from);
-        return out;
-    }
-};
-
-/// `m` outputs from `n` inputs; the weights lie by input, the outputs padded to whole vectors.
-const Linear = struct {
-    w: []f32,
-    b: []f32,
-    n: usize,
-    rows: usize,
-    fn init(a: std.mem.Allocator, src: *Source, m: usize, n: usize) !Linear {
-        const rows = (m + W - 1) / W * W;
-        const w = try a.alloc(f32, rows * n);
-        const b = try a.alloc(f32, rows);
-        @memset(w, 0);
-        @memset(b, 0);
-        const from = src.take(m * n);
-        if (from.len > 0) for (0..m) |i| for (0..n) |j| {
-            w[j * rows + i] = from[i * n + j];
-        };
-        for (src.take(m), 0..) |v, i| b[i] = v;
-        return .{ .w = w, .b = b, .n = n, .rows = rows };
-    }
-    inline fn run(l: *const Linear, x: [*]const f32, out: [*]f32) void {
-        var at: usize = 0;
-        while (at + 4 * W <= l.rows) : (at += 4 * W) l.block(4, x, out, at);
-        while (at < l.rows) : (at += W) l.block(1, x, out, at);
-    }
-    /// `k` output vectors at a time, so their sums stay in registers.
-    inline fn block(l: *const Linear, comptime k: usize, x: [*]const f32, out: [*]f32, at: usize) void {
-        var s: [k]V = undefined;
-        inline for (0..k) |i| s[i] = ld(l.b.ptr + at + i * W);
-        var row = l.w.ptr + at;
-        for (0..l.n) |j| {
-            const v = sp(x[j]);
-            inline for (0..k) |i| s[i] = mad(v, ld(row + i * W), s[i]);
-            row += l.rows;
-        }
-        inline for (0..k) |i| st(out + at + i * W, s[i]);
-    }
-};
-const Norm = struct {
-    w: []f32,
-    b: []f32,
-    fn init(a: std.mem.Allocator, src: *Source, d: usize) !Norm {
-        return .{ .w = try src.copy(a, d), .b = try src.copy(a, d) };
-    }
-    inline fn run(n: *const Norm, x: [*]const f32, out: [*]f32) void {
-        const d = n.w.len;
-        const count: f32 = @floatFromInt(d);
-        var total = sp(0);
-        var i: usize = 0;
-        while (i < d) : (i += W) total += ld(x + i);
-        const mean = sp(sum8(total) / count);
-        var squares = sp(0);
-        i = 0;
-        while (i < d) : (i += W) {
-            const e = ld(x + i) - mean;
-            squares = mad(e, e, squares);
-        }
-        const s = sp(1.0 / @sqrt(sum8(squares) / count + 1e-5));
-        i = 0;
-        while (i < d) : (i += W) st(out + i, mad((ld(x + i) - mean) * s, ld(n.w.ptr + i), ld(n.b.ptr + i)));
-    }
-};
 const Attention = struct {
     n1: Norm,
     nk: Norm,

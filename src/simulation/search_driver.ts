@@ -154,6 +154,7 @@ import {
     type IIlSearchConfig,
 } from "./il_dataset";
 import { ilCandidateActionEncoding } from "./il_action_features";
+import type { ISearchLeafNet } from "./fight_net";
 import type { ILookaheadDeps } from "./lookahead";
 import { rankPureRangedDeadlineFinisherCandidates } from "./pure_ranged_deadline_finisher";
 import {
@@ -1671,6 +1672,8 @@ export class SearchDriver {
         calls: number;
         cost: number;
     } | null = null;
+    /** The fight value net that judges this driver's native banks (useLeafNet). */
+    private leafNet: ISearchLeafNet | undefined;
     private circuitOpen = false;
     /** HOC_NATIVE_ROLLOUTS when the driver was built (./native_rollouts.ts); "off" keeps every bank in TypeScript. */
     private readonly nativeMode: NativeRolloutMode = nativeRolloutModeFromEnv();
@@ -2552,6 +2555,13 @@ export class SearchDriver {
             this.lastTurnsBank = undefined;
             this.decisionBudgetExceeded = false;
         }
+    }
+    /**
+     * Let the native library's fight value net judge every rollout from now on (./fight_net.ts). A bank that plays in
+     * TypeScript keeps this driver's own leaf and horizon.
+     */
+    public useLeafNet(net: ISearchLeafNet): void {
+        this.leafNet = net;
     }
     /**
      * Play `candidates` of the current root `request.rollouts` more times each, on the root's own chance streams, with
@@ -6241,6 +6251,7 @@ export class SearchDriver {
         const native = getNativeRolloutBackend();
         let bankRefusal = native ? this.nativeBankRefusal(root, cache) : "no_library";
         if (native && !bankRefusal && this.replyModel && !native.playsReplies) bankRefusal = "reply_model";
+        if (native && !bankRefusal && this.leafNet && !native.fightNet) bankRefusal = "fight_net";
         if (!native || bankRefusal) {
             countNativeReason(stats.fallback, bankRefusal ?? "no_library");
             return typeScript();
@@ -6281,6 +6292,8 @@ export class SearchDriver {
             complementaryR2,
         );
         if (this.nativeMode === "shadow") {
+            // TypeScript has no counterpart to compare a net's bank with.
+            if (this.leafNet) return typeScript();
             return this.shadowNativeBank(native, root, unit, candidates, input, typeScript, captureMaterial);
         }
         const startedAt = performance.now();
@@ -6480,6 +6493,7 @@ export class SearchDriver {
             turnsBefore: this.counters.rolloutTurnsTotal,
             deadlineAt,
             ...(this.replyModel ? { reply: this.replyModel } : {}),
+            ...(this.leafNet ? { net: this.leafNet } : {}),
         };
     }
     /** Shadow mode: the TypeScript bank decides; a sampled bank is replayed natively and compared. */

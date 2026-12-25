@@ -9,6 +9,7 @@
  * -----------------------------------------------------------------------------
  */
 
+import type { ISearchLeafNet } from "../fight_net";
 import type { ILookaheadDeps } from "../lookahead";
 import type { ISearchMatchInfo } from "../search_driver";
 import { getNativeRolloutBackend, nativeRolloutLog, type INativeRolloutStatistics } from "../native_rollouts";
@@ -30,6 +31,7 @@ import {
     createTimedDeepeningDriver,
     createTurnBudgetDeepeningDriver,
     type IBotSearchDriver,
+    type IBrainSearchLevel,
 } from "./deepening_search";
 
 /*
@@ -53,12 +55,18 @@ export const ZIG_ROLLOUT_REUSE_ENV = "HOC_A19_ZIG_ROLLOUT_REUSE";
 export const ZIG_ROLLOUT_REUSE_SUFFIX = "-rollout-reuse-v1";
 export const FINALIST_PASS_ENV = "HOC_A19_FINALIST_PASS";
 export const FINALIST_PASS_SUFFIX = "-finalist-pass-v1";
+export const FIGHT_NET_ENV = "HOC_A19_FIGHT_NET";
+/** The library's own net (its build info's `fightNet`, zig/src/fight_net.zig) and the way the search asks it. */
+export const FIGHT_NET_SUFFIX = "-fight-net-v1";
+/**
+ * The library's net judges a rollout before its first, third, fifth and seventh script turn and after the last; the
+ * rollout is worth the mean (the server's docs/ai_fight_value_research.md).
+ */
+export const LIVE_LEAF_NET: ISearchLeafNet = Object.freeze({ turns: 7, every: 2 });
 export const ZIG_BOT_SEARCH_REVISION = `${BOT_SEARCH_PRODUCTION_REVISION}-zig-deepening-v1`;
 export const ZIG_LAVA_ROUTE_REVISION = `${ZIG_BOT_SEARCH_REVISION}-lava-ranged-lead-v1`;
-const LAVA_ROUTE_LEVELS = BRAIN_SEARCH_LEVELS.map((level) => ({
-    ...level,
-    budget: { ...level.budget, SEARCH_MAX_MOVES: "3" },
-}));
+const lavaRouteLevels = (levels: readonly IBrainSearchLevel[]): IBrainSearchLevel[] =>
+    levels.map((level) => ({ ...level, budget: { SEARCH_MAX_MOVES: "3", ...level.budget } }));
 
 export const createZigBotSeatSearchDriver = (
     deps: ILookaheadDeps,
@@ -66,7 +74,7 @@ export const createZigBotSeatSearchDriver = (
     version: string,
     profile: BotSearchProfile,
     options: IBotSearchDriverOptions & Pick<IBotSeatSearchHost, "anotherDecisionWaits">,
-    levels = BRAIN_SEARCH_LEVELS,
+    levels: readonly IBrainSearchLevel[] = options.levels ?? BRAIN_SEARCH_LEVELS,
 ) =>
     createTurnBudgetDeepeningDriver(
         deps,
@@ -95,6 +103,8 @@ export interface IBotSeatSearchHost {
     readonly nightmareReadyEmpower: boolean;
     /** The finalist pass after the Zig ladder (./finalist_pass.ts; HOC_A19_FINALIST_PASS not "off"). */
     readonly finalistPass: boolean;
+    /** The library's fight value net judges the Zig ladder's rollouts (LIVE_LEAF_NET; HOC_A19_FIGHT_NET). */
+    readonly fightNet: boolean;
     /**
      * Whether another bot decision waits for this process, where one brain worker serves many fights. The finalist pass
      * spends idle think time only: it does not start while one waits, and is dropped when one arrives.
@@ -102,13 +112,14 @@ export interface IBotSeatSearchHost {
     readonly anotherDecisionWaits?: () => boolean;
 }
 
-/** The production host: every switch at its default, native rollouts on. */
+/** The production host: every switch at its default, native rollouts on. The fight net is off until its study passes. */
 export const PRODUCTION_BOT_SEAT_SEARCH_HOST: IBotSeatSearchHost = Object.freeze({
     zigDeepening: true,
     nativeRolloutsOn: true,
     nativeRolloutReuse: true,
     nightmareReadyEmpower: true,
     finalistPass: true,
+    fightNet: false,
 });
 
 /**
@@ -152,11 +163,17 @@ export const createHostBotSeatSearchDriver = (
             "this library plays no reply model: bot seats search without the finalist pass",
         );
     }
+    let leafNet = options.leafNet ?? (host.fightNet ? LIVE_LEAF_NET : undefined);
+    if (leafNet && native && !native.fightNet) {
+        leafNet = undefined;
+        nativeRolloutLog("fight-net", "this library holds no fight value net: bot seats search with the linear leaf");
+    }
     const { anotherDecisionWaits } = host;
     const zigOptions = {
         ...options,
         nativeRolloutReuse,
         finalistPass,
+        leafNet,
         ...(anotherDecisionWaits ? { anotherDecisionWaits } : {}),
     };
     const timed = zigDeepening
@@ -166,14 +183,22 @@ export const createHostBotSeatSearchDriver = (
     const lavaSearch =
         lavaSeat === undefined
             ? undefined
-            : createZigBotSeatSearchDriver(deps, match, version, profile, zigOptions, LAVA_ROUTE_LEVELS);
+            : createZigBotSeatSearchDriver(
+                  deps,
+                  match,
+                  version,
+                  profile,
+                  zigOptions,
+                  lavaRouteLevels(options.levels ?? BRAIN_SEARCH_LEVELS),
+              );
     const center = lavaSearch ? deps.grid.getCenterCells() : [];
     const support = zigDeepening && host.nightmareReadyEmpower ? createNightmareEmpowerSupport(deps) : undefined;
     const revision =
         (lavaSearch ? ZIG_LAVA_ROUTE_REVISION : ZIG_BOT_SEARCH_REVISION) +
         (nativeRolloutReuse ? ZIG_ROLLOUT_REUSE_SUFFIX : "") +
         (support ? NIGHTMARE_READY_EMPOWER_SUFFIX : "") +
-        (finalistPass ? FINALIST_PASS_SUFFIX : "");
+        (finalistPass ? FINALIST_PASS_SUFFIX : "") +
+        (leafNet ? FIGHT_NET_SUFFIX : "");
     let driver: IBotSearchDriver = timed;
     return {
         ...(zigDeepening ? { searchProfileRevision: revision } : {}),

@@ -12,6 +12,7 @@
         "src",
         "zig/ffi/bridge.ts",
         "zig/ffi/bridge_core.ts",
+        "zig/ffi/fight_net.ts",
         "zig/ffi/precheck.ts",
         "zig/ffi/setup_net.ts",
         "zig/ffi/wasm_brain.ts",

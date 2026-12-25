@@ -414,9 +414,10 @@ export const createTurnBudgetDeepeningDriver = (
             timeLimitMs === undefined || match.offlineDeterministicWork === true
                 ? undefined
                 : { limitMs: timeLimitMs, now: () => performance.now() };
+        const shared = { deferSupport: true, ...(options.leafNet ? { leafNet: options.leafNet } : {}) };
         const stock = createV08A19SearchDriver(deps, match, undefined, {
             ...(clock ? { budgetOverrides: { ...V08_A19_DEEP_FIT.stockBudget, ...V08_A19_DEEP_FIT.waitBudget } } : {}),
-            deferSupport: true,
+            ...shared,
         });
         const deadline = clock?.limitMs ?? OFFLINE_DEADLINE_MS;
         const deepened = levels.map((level) => ({
@@ -429,7 +430,7 @@ export const createTurnBudgetDeepeningDriver = (
                     SEARCH_CIRCUIT_BREAKER_MS: String(deadline * 30),
                     ...(clock ? V08_A19_DEEP_FIT.waitBudget : {}),
                 },
-                deferSupport: true,
+                ...shared,
             }),
         }));
         return new TurnBudgetDeepeningSearchDriver(

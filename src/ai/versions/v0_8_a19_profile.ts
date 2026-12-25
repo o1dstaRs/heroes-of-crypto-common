@@ -693,7 +693,8 @@ export const V08_A19_SOURCE_LEDGER = Object.freeze([
         // The shooter pin tie-break runs after the deep comparison and survives material arbitration.
         // Re-pinned for the bot seat's finalist pass (docs/finalist_pass_adoption.md): a search that is not asked to keep
         // what it scored decides exactly as before; the pass's rollouts have their own methods.
-        sha256: "100753623fcd22ef0454ae005489f4097d10271ac502ee9d15416e0ca860de4f" as const,
+        // Re-pinned for the fight value net (./fight_net.ts): a driver without one asks and decides exactly as before.
+        sha256: "6c8699441da86c9861522903fba27ed13de202977e8f28773a7bb719483d49ef" as const,
     }),
     Object.freeze({
         role: "unit-support-setup" as const,
@@ -844,7 +845,8 @@ export const V08_A19_SOURCE_LEDGER = Object.freeze([
         source: "src/simulation/v0_8_a19_search.ts" as const,
         // Re-pinned 2026-11-26: v0.9 and the A19 neural correction removed by owner decision ("yeah lets do it so it
         // is all clean"; "Remove it" for the sandbox correction). Bot seats and Premium decisions are unchanged.
-        sha256: "8cc9922b0705481fb8e6bacb6426d2e7352a953dee326e1f62607681acb2758a" as const,
+        // Re-pinned for the fight value net: the factory hands one on when its host names one, and only then.
+        sha256: "361f05a11c327b7f231114d4be2150b1ee09c143e27bc6c367c03cc6537d25b6" as const,
     }),
     Object.freeze({
         role: "default-search-routing" as const,

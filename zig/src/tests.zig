@@ -15,4 +15,6 @@ test {
     _ = @import("combat.zig");
     _ = @import("scope.zig");
     _ = @import("setup_net.zig");
+    _ = @import("net_math.zig");
+    _ = @import("fight_net.zig");
 }

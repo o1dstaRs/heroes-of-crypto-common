@@ -15,6 +15,7 @@ const engine_mod = @import("engine.zig");
 const compare = @import("compare.zig");
 const snapshot = @import("snapshot.zig");
 const rollout = @import("rollout.zig");
+const fight_net = @import("fight_net.zig");
 const digest = @import("digest.zig");
 const ai = @import("ai.zig");
 const scope = @import("scope.zig");
@@ -315,6 +316,28 @@ pub export fn hoc_state_free(eng: ?*Engine, handle: ?*Handle) void {
     alloc.destroy(h);
 }
 
+// ---- the fight value net (fight_net.zig) -------------------------------------------------------------------------------
+
+/// Loads a net for this process and returns its id, or 0 when the sizes and the weights do not fit or eight are loaded.
+export fn hoc_fight_net_new(width: u32, layers: u32, expand: u32, weights: ?[*]const f32, count: usize) u32 {
+    return fight_net.register(width, layers, expand, (weights orelse return 0)[0..count]);
+}
+/// Frees a net; no rollout may still use it.
+export fn hoc_fight_net_free(id: u32) void {
+    fight_net.release(id);
+}
+/// Writes the state's record with `actor` to move (fight_net.zig `write`) into `out`; its bytes, or 0 when it does not fit.
+export fn hoc_fight_record(handle: ?*const Handle, actor: ?[*]const u8, actor_len: usize, out: ?[*]u8, cap: usize) u32 {
+    const h = handle orelse return 0;
+    const slot = h.state.slotOf(rec.unitIndex(h.ids, bytes(actor, actor_len)) catch return 0) orelse return 0;
+    return @intCast(fight_net.write(&h.state, slot, (out orelse return 0)[0..cap]));
+}
+/// The net's outputs (fight_net.OUTPUTS numbers) for a record into `out`; 1, or 0 for an unknown net or a broken record.
+export fn hoc_fight_net_value(id: u32, record: ?[*]const u8, len: usize, out: ?[*]f32) u32 {
+    const net = fight_net.find(id) orelse return 0;
+    return @intFromBool(fight_net.value(net, bytes(record, len), (out orelse return 0)[0..fight_net.OUTPUTS]));
+}
+
 /// Writes the state's digest JSON (digest.zig) into `out` when it fits; returns its length either way (call again
 /// with a larger buffer when the length exceeds `cap`), or -1.
 export fn hoc_state_digest_json(eng: ?*Engine, handle: ?*const Handle, out: ?[*]u8, cap: usize) i64 {
@@ -415,6 +438,35 @@ fn parseReply(v: std.json.Value, out: *?rollout.ReplyModel) ?[]const u8 {
         @field(model, name) = @intCast(x.integer);
     }
     out.* = model;
+    return null;
+}
+
+/// The request's `net` ({id, turns, every}: rollout.NetLeaf; no id or 0: the library's own) into `out`; null when accepted
+/// (absent or null: off).
+fn parseNet(v: std.json.Value, out: *?rollout.NetLeaf) ?[]const u8 {
+    if (v == .null) return null;
+    if (v != .object) return "must be an object";
+    for (v.object.keys()) |key| {
+        const known = std.mem.eql(u8, key, "id") or std.mem.eql(u8, key, "turns") or std.mem.eql(u8, key, "every");
+        if (!known) return "takes id, turns and every only";
+    }
+    const turns = rec.get(v, "turns");
+    if (turns != .integer or turns.integer < 0 or turns.integer > 1000) return "turns must be an integer from 0 to 1000";
+    const every: i64 = switch (rec.get(v, "every")) {
+        .null => 0,
+        .integer => |i| i,
+        else => -1,
+    };
+    if (every < 0 or every > 1000) return "every must be an integer from 0 to 1000";
+    const given = rec.get(v, "id");
+    const id: i64 = switch (given) {
+        .null => 0,
+        .integer => |i| i,
+        else => -1,
+    };
+    if (id < 0 or id > std.math.maxInt(u32)) return "id must name a loaded net";
+    const net = fight_net.find(@intCast(id)) orelse return "id must name a loaded net";
+    out.* = .{ .net = net, .turns = @intCast(turns.integer), .every = @intCast(every) };
     return null;
 }
 
@@ -585,6 +637,10 @@ fn parseRequest(e: *Engine, arena: std.mem.Allocator, h: *const Handle, json: []
     }
     if (parseReply(rec.get(v, "reply"), &req.reply)) |why| {
         e.fail("unsupported request: reply {s}", .{why});
+        return null;
+    }
+    if (parseNet(rec.get(v, "net"), &req.net)) |why| {
+        e.fail("unsupported request: net {s}", .{why});
         return null;
     }
     const seq_v = rec.get(v, "summonSequence");
@@ -1001,6 +1057,8 @@ fn buildManifest() !Manifest {
         try scope.writeStrings(&w.writer, SUPPORTED_ENGINES);
         // This build plays a request's `reply` model (ReplyModel).
         try w.writer.writeAll(",\"replyModel\":1");
+        // Its own fight value net, which a request's `net` asks (NetLeaf).
+        try w.writer.print(",\"fightNet\":\"{s}\"", .{fight_net.LIVE_NAME});
         try w.writer.writeByte('}');
         m.build_info = try w.toOwnedSliceSentinel(0);
     }

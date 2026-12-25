@@ -13,6 +13,7 @@ search rollouts on it. It is one-way: Zig never writes a battle back into TypeSc
 | bun:ffi binding, fail-safe loading and self-test | `ffi/bridge.ts` (`HocEngine`, `HocState`, `loadHocEngine`, `runHocSelfTest`) |
 | The binding without a loader (wrappers, types, self-test) | `ffi/bridge_core.ts` (re-exported by `ffi/bridge.ts`) |
 | WebAssembly module and its binding, for a browser | `zig build wasm`, `ffi/wasm_bridge.ts` (`instantiateHocWasm`, `hocWasmEngine`) |
+| The fight value net (a search's leaf), with the live weights | `src/fight_net.zig`, `src/fight_net_v1.bin`, for research `ffi/fight_net.ts` |
 | The setup value net (a bot seat's opening), apart from the engine | `src/setup_net.zig`, its binding `ffi/setup_net.ts` |
 | What the library accepts, as data | `src/scope.zig` (`hoc_scope_manifest`), the TypeScript pre-check `ffi/precheck.ts` |
 | Self-test fixture (a root, two banks, TypeScript's records) | `src/selftest/` |
@@ -301,6 +302,15 @@ exact doubles.
   run on a copy of the state with their own seeds, and each of their unit-turns counts as a rollout turn, so the budget
   and the deadline cover them. A build that plays it reports `replyModel` 1 in its build info; an older ABI 3 library
   ignores the field and would play ordinary rollouts, so a caller must check `replyModel` first.
+- `net` (`{ "turns": 7, "every": 2 }`, whole numbers from 0 to 1000; absent or null: off) lets a fight value net judge
+  the rollouts (`src/fight_net.zig`, `rollout.zig` NetLeaf). A `turns` rollout stops after at most `turns` unit-turns,
+  and in every horizon an unfinished game is worth the net's chance for the actor's side as the next unit's turn begins;
+  a finished one keeps its result, and `leaf` is not asked. With `every` (absent or 0: off) a `turns` rollout asks the
+  net on the way too, before its first unit-turn and every `every`-th after it, and is worth the mean of the answers; a
+  game that ends early gives its result for the answers it never reached. Each question counts as one rollout turn. A
+  `reply` model's games ask the net at their ends. The library holds the live net; its build info names it in
+  `fightNet`. An `id` names another net, loaded with `ffi/fight_net.ts` (research). An older ABI 3 library ignores the
+  field, so a caller must check `fightNet` first.
 - `engine`: `match` (default) reproduces runMatch's engine path; `server` the server's bot-seat deps
   (play_session.ts createBotSearchDeps: the known-paths provider, a full stat refresh and an aggression rebuild before
   every move and approach, the server's routes, damage laps marked by damage > 0 only). `server` needs
@@ -508,7 +518,7 @@ result): a deploy runs it on the host with `bun -e` before pointing `HOC_SIM_LIB
 
 The server installs common from a git pin, and the package ships only what `package.json` `files` names: `dist`,
 `src`, and of `zig/` exactly `zig/ffi/bridge.ts`, `zig/ffi/bridge_core.ts`, `zig/ffi/wasm_bridge.ts`,
-`zig/ffi/precheck.ts`, `zig/ffi/setup_net.ts`, `zig/parity/state_export.ts` and `zig/parity/digest.ts` (the bindings,
+`zig/ffi/precheck.ts`, `zig/ffi/setup_net.ts`, `zig/ffi/fight_net.ts`, `zig/parity/state_export.ts` and `zig/parity/digest.ts` (the bindings,
 the pre-check, and the exporter and digest they need; each imports only from `../../src` or from each other). They stay
 under `zig/`:
 `bridge.ts` imports `bun:ffi`, which `tsc` and the client bundle must never see, so they are not moved into `src/`. The
@@ -516,23 +526,38 @@ library itself is not in the package: build it for the host (`-Dcommon-sha` of t
 beside the server, point `HOC_SIM_LIB` at it and run `runHocSelfTest` there. `npm pack --dry-run --ignore-scripts`
 lists these files and nothing else from `zig/`; a new file a binding imports from `zig/` must join `files`.
 
+## The fight value net
+
+`src/fight_net.zig` judges a position in a fight: the chance that the side to move wins (the server's
+`docs/ai_fight_value_research.md`). A rollout request asks it through `net` (above). `write` lays a `State` out as a
+record of bytes and `value` reads the record, in training as in play. `src/fight_net_v1.bin` holds the live net's
+weights as 16-bit floats (the file begins with its width, layers and feed-forward factor); the library and the browser's
+module embed it, so every host judges alike and a bot in a browser is no weaker. The arithmetic is `src/net_math.zig`,
+shared with the setup net: hosts with fused multiply-adds agree bit for bit, a browser's module to about 1e-5. The
+TypeScript reference of `value` is `src/simulation/fight_net.ts`; the server's
+`src/simulation/fight_value/fight_value.test.ts` compares the two, checks a record against the live game and a rollout's
+value against the next turn's position. The search driver asks for the net with `useLeafNet`; a bank that must play in
+TypeScript keeps the script to its horizon and the linear leaf.
+
 ## The setup value net
 
 `src/setup_net.zig` runs the value nets that choose a ranked bot seat's upgrades, stack splits and cells (the server's
 `docs/ai_setup_value_research.md`). It shares the library with the engine and nothing else: it has its own exports
 (`hoc_setup_net_*`, `hoc_setup_side_*`) and handles, reads no battle state and needs no self-test fixture. A net reads
 each side once (`hoc_setup_side_new`) and one side against many (`hoc_setup_net_against`), so a search over a seat's
-setups pays for the opposing sides once. The TypeScript reference with the encoding is `src/simulation/setup_net.ts`, the
-binding `ffi/setup_net.ts` (`NativeSetupNet`); the server's `src/simulation/setup_value/setup_value.test.ts` compares the
-two. The arithmetic is f32 with explicit vectors and fused multiply-adds in a fixed order, so hosts agree bit for bit. The
-weights are not in the library: the server ships them as a file. The browser's module leaves the net out.
+setups pays for the opposing sides once. The TypeScript reference with the encoding is `src/simulation/setup_net.ts`,
+the binding `ffi/setup_net.ts` (`NativeSetupNet`); the server's `src/simulation/setup_value/setup_value.test.ts`
+compares the two. The arithmetic is `src/net_math.zig`: f32 with explicit vectors and fused multiply-adds in a fixed
+order, so hosts agree bit for bit. The weights are not in the library: the server ships them as a file. The browser's
+module leaves the setup nets out.
 
 ## WebAssembly (browsers)
 
 `zig build wasm -Drelease=true` builds the same C ABI as `zig-out/bin/hocsim.wasm`: a wasm32-wasi reactor (no `_start`,
-every `hoc_*` export, debug info stripped; 1.6 MB, 0.45 MB gzipped), on Zig's baseline WebAssembly CPU. Add
-`-Dcommon-sha=$(git rev-parse HEAD)` as for a release library. `ffi/wasm_bridge.ts` binds `ffi/bridge_core.ts`'s
-`HocEngine` and `HocState` to it, so a browser runs the server's engine, rollouts and self-test:
+every `hoc_*` export, debug info stripped; 2.1 MB, 0.9 MB gzipped, half of that the fight net's weights), on Zig's
+baseline WebAssembly CPU with `simd128`. Add `-Dcommon-sha=$(git rev-parse HEAD)` as for a release library.
+`ffi/wasm_bridge.ts` binds `ffi/bridge_core.ts`'s `HocEngine` and `HocState` to it, so a browser runs the server's engine,
+rollouts and self-test:
 
 ```ts
 const lib = await instantiateHocWasm(fetch(wasmUrl));        // or bytes, or a compiled WebAssembly.Module
@@ -554,11 +579,14 @@ from then on every search root that Bun would run native runs in the module. Wha
   and turns native rollouts off for the page (`disableNativeRollouts`), as it does in Bun.
 - **One thread.** A Web Worker owns its instance; the module has no threads of its own.
 
-Measured on 2026-12-13 (M4 Max, the self-test fixture's two banks, 20 repeats): the module plays 80-81 rollout turns
-per ms under JavaScriptCore (Bun, Safari and the Mac app's web view) and 79 under V8 (Node, Chrome), against 104-108
-for the native library: 75-78% of native. Its values, per-pair records, v0.1 play-out and digest are identical to the
-native library's, and it passes the self-test bit for bit under both engines. SIMD (`simd128`) measured no faster, so
-the module needs none. `bun zig/ffi/wasm_smoke.ts [hocsim.wasm]` repeats the comparison (exit 1 on any difference).
+Measured on 2026-12-13 (M4 Max, the self-test fixture's two banks, 20 repeats): the module plays 80-81 rollout turns per
+ms under JavaScriptCore (Bun, Safari and the Mac app's web view) and 79 under V8 (Node, Chrome), against 104-108 for the
+native library: 75-78% of native. Its values, per-pair records, v0.1 play-out and digest are identical to the native
+library's, and it passes the self-test bit for bit under both engines. `bun zig/ffi/wasm_smoke.ts [hocsim.wasm]` repeats
+the comparison (exit 1 on any difference). SIMD (`simd128`) makes the rollouts no faster, but one evaluation of the
+fight net takes 65 µs with it and 180 µs without (24 µs in the native library). A whole bot turn that asks the net five
+times a rollout takes 292 ms against 194 ms with the linear leaf (M4 Max, 2026-12-25). Every current browser has it
+(Chrome 91, Firefox 89, Safari 16.4); an older one refuses the module, and its bots search on the server.
 
 ### A bot seat brain in a browser
 

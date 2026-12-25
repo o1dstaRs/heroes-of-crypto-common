@@ -30,6 +30,7 @@ const v08policy = @import("v08/policy.zig");
 const v08util = @import("v08/util.zig");
 const v08cand = @import("v08/cand.zig");
 const scope = @import("scope.zig");
+const fight_net = @import("fight_net.zig");
 const Rng = rng_mod.Rng;
 
 const State = st.State;
@@ -298,6 +299,28 @@ pub const Request = struct {
     reuse_rows: []const ReuseRow = &.{},
     /// The enemy looks ahead in these rollouts (absent: it plays its script).
     reply: ?ReplyModel = null,
+    /// A net judges these rollouts (absent: `leaf` does), the look-ahead's own among them.
+    net: ?NetLeaf = null,
+};
+
+/// The fight value net as the leaf: a `turns` rollout stops after at most `turns` script turns, and an unfinished game is
+/// worth what the net says of the next unit's turn. A finished one keeps its result.
+pub const NetLeaf = struct {
+    net: *const fight_net.Net,
+    turns: u32,
+    /// The net is asked on the way too, before every `every`-th script turn from the first (0: only at the end), and the
+    /// game is worth the mean of its answers; one that ends early gives its result for the answers it never reached. Only
+    /// `turns` rollouts, and not a look-ahead's own.
+    every: u32 = 0,
+
+    /// Whether the net is asked before script turn `turn` (0 is the first), short of the end.
+    fn asks(leaf: NetLeaf, turn: u32) bool {
+        return leaf.every > 0 and turn < leaf.turns and turn % leaf.every == 0;
+    }
+    /// How many answers a game that runs its `cap` turns gives, the one at its end included.
+    fn answers(leaf: NetLeaf, cap: u32) u32 {
+        return if (leaf.every > 0) (cap + leaf.every - 1) / leaf.every + 1 else 1;
+    }
 };
 
 /// A finite played pair that left both allocation counters unchanged. The caller establishes
@@ -799,8 +822,9 @@ fn replyLookahead(s: *State, ui: u8, model: ReplyModel, req: *const Request, ses
     req2.summon_sequence = null;
     req2.uuid_sequence = null;
     req2.drop_decisions = 0;
-    // The nested games play the script.
+    // The nested games play the script, and a net judges their ends alone.
     req2.reply = null;
+    if (req2.net) |*leaf| leaf.every = 0;
     req2.seed_base = @floatFromInt(replySeed(req.seed_base, ses.reply_r, ses.reply_calls));
     var leaf: [v08cand.MAX]f64 = undefined;
     var ctl: Control = .{};
@@ -926,6 +950,17 @@ fn requireIdentity(req: *const Request) Error!void {
     if (req.chance == .antithetic or req.sole_abomination_defend) return error.UnsupportedPolicy;
 }
 
+/// What `net` gives `acting` in a game whose next unit is up; a rollout turn of work. Null when the record names no unit.
+fn netValue(net: *const fight_net.Net, s: *const State, acting: u8, ctl: *Control) ?f64 {
+    var record: [fight_net.RECORD_BYTES]u8 = undefined;
+    var odds: [fight_net.OUTPUTS]f32 = undefined;
+    const len = fight_net.write(s, s.active, &record);
+    if (!fight_net.value(net, record[0..len], &odds)) return null;
+    ctl.turns += 1;
+    const chance = 1 / (1 + cExp(-@as(f64, odds[0])));
+    return if (s.units[@intCast(s.active)].team == acting) chance else 1 - chance;
+}
+
 /// One rollout on `s` (a copy of the root state). Returns the leaf value, -Infinity for a rejected candidate, or null
 /// when the deadline or the turn budget cut it (`ctl.stop` says which).
 pub fn rollout(s: *State, req: *const Request, cand: *const Candidate, r: u32, ctl: *Control) Error!?f64 {
@@ -984,9 +1019,11 @@ fn rolloutBody(s: *State, req: *const Request, cand: *const Candidate, r: u32, c
         .leaf => 0,
         .lap => MAX_LAP_HORIZON_TURNS,
         .reply => MAX_REPLY_HORIZON_TURNS,
-        .turns => req.turns,
+        .turns => if (req.net) |leaf| @min(req.turns, leaf.turns) else req.turns,
     };
     var turns: u32 = 0;
+    var sum: f64 = 0; // the net's answers on the way
+    var asked: u32 = 0;
     while (!sim.finished and turns < cap) {
         if (ctl.expired()) return null;
         if (req.horizon == .lap and s.fight.lap > start_lap) break;
@@ -1000,6 +1037,10 @@ fn rolloutBody(s: *State, req: *const Request, cand: *const Candidate, r: u32, c
             s.active = -1;
             continue;
         }
+        if (req.net) |leaf| if (req.horizon == .turns and leaf.asks(turns)) if (netValue(leaf.net, s, acting, ctl)) |chance| {
+            sum += chance;
+            asked += 1;
+        };
         ses.reply_turn += 1;
         ses.reply_cost = 0;
         try simPlayTurn(s, ui, req, sim, ses, enemy_team);
@@ -1013,6 +1054,27 @@ fn rolloutBody(s: *State, req: *const Request, cand: *const Candidate, r: u32, c
         if (s.server_unverified & server.UNVERIFIED_ROUTE_APPROACH != 0) return error.UnsupportedServerApproach;
         if (s.server_unverified & server.UNVERIFIED_ROUTE_PATHLESS != 0) return error.UnsupportedServerPathless;
         return error.UnsupportedServerZeroLap;
+    }
+    if (req.net) |leaf| {
+        // The net reads the position before a turn: the next living unit's.
+        while (!sim.finished) {
+            if (s.active < 0) {
+                try simAdvance(s, sim);
+                if (sim.finished or s.active < 0) break;
+            }
+            const u = &s.units[@intCast(s.active)];
+            if (u.in_holder and !u.isDead()) break;
+            s.active = -1;
+        }
+        if (!sim.finished and s.active >= 0) {
+            if (netValue(leaf.net, s, acting, ctl)) |chance| return (sum + chance) / @as(f64, @floatFromInt(asked + 1));
+        }
+        const all = leaf.answers(cap);
+        if (asked > 0 and all > asked) {
+            const rest: f64 = @floatFromInt(all - asked);
+            const result = leafValueOf(req.leaf, s, acting, sim.finished, sim.winner, req.exact_terminal);
+            return (sum + result * rest) / @as(f64, @floatFromInt(all));
+        }
     }
     return leafValueOf(req.leaf, s, acting, sim.finished, sim.winner, req.exact_terminal);
 }

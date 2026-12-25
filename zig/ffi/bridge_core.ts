@@ -63,6 +63,8 @@ export interface IHocBuildInfo {
     supportedEngines: string[];
     /** 1: the build plays a request's `reply` */
     replyModel?: number;
+    /** the build's own fight value net (a request's `net` without an id) */
+    fightNet?: string;
 }
 
 /** A loaded library: where it came from (a path, or the WebAssembly module's name), its symbols and identity. */
@@ -172,6 +174,9 @@ export interface IHocRolloutRequest {
     bank?: IHocBank;
     /** the enemy looks ahead (a finalist pass, src/simulation/search_reply_model.ts); needs buildInfo.replyModel 1 */
     reply?: { horizon: number; first: number };
+    /** a fight value net judges the rollouts after at most `turns` script turns (src/simulation/fight_net.ts): the
+     * build's own (needs buildInfo.fightNet), or one loaded with zig/ffi/fight_net.ts */
+    net?: { id?: number; turns: number; every?: number };
 }
 
 export interface IHocRolloutResult {

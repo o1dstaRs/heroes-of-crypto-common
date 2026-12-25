@@ -10,6 +10,7 @@
  */
 
 import { buildV08A19SearchEnvironment, V08_A19_PRODUCTION_VERSION } from "../ai/versions/v0_8_a19_profile";
+import type { ISearchLeafNet } from "./fight_net";
 import type { ILookaheadDeps } from "./lookahead";
 import { attachA19SupportDecision } from "./a19_support";
 import {
@@ -71,6 +72,8 @@ export function createV08A19SearchDriver(
         supportDeadlineMs?: number;
         /** Multi-pass searches apply support once after selecting the final decision. */
         deferSupport?: boolean;
+        /** The fight value net judges the native rollouts. */
+        leafNet?: ISearchLeafNet;
     } = {},
 ): SearchDriver {
     const environment = options.budgetOverrides
@@ -83,6 +86,7 @@ export function createV08A19SearchDriver(
     return withSearchEnvironment(environment, () =>
         withScopedAIEnvironment(environment, () => {
             const driver = new SearchDriver(deps, match, undefined, passiveProductiveProbeObserver);
+            if (options.leafNet) driver.useLeafNet(options.leafNet);
             const built =
                 support === "1"
                     ? attachA19SupportDecision(
