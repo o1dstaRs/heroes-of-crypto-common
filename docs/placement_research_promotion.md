@@ -94,3 +94,43 @@ The paired gain was **+5.257161 pp**, with a **whole-board 95% interval of +3.40
 Earlier evidence remains separate: the first 768-board primary bank was +1.5625 pp [−1.8229,+4.8828] and failed; the 384-board local-repair experiment's eight-template secondary contrast was +6.3151 pp [+2.8646,+9.8958]. Neither was pooled into the new confirmation. The local-repair candidate itself failed and is not promoted.
 
 The confirmation froze common `d8568800ea66f3b347c29c849494e4754a029674` and server `8c99500028377c9dc0ded1a84fc77e04f082f514`. It used exact native formations and barrels with deterministic A19 combat, not complete live-ranked games. Later draft/balance changes are not covered by that numerical estimate. Current native application, Premium Apply/Undo, budgets and runtime checks are separate release requirements. The evidence remains under the client repository's ignored `game/core/tmp/v09-independent-20261027/global-primary-confirm-20261104`; `completion-verified-receipt.json` binds the independently checked receipts. Existing Premium snapshots are historical evidence, not results of this policy.
+
+## Informed formation with fast games (`pfl`), profile v63, 2026-12-25
+
+Under the owner's standing instruction to lock in confirmed wins, the server adopted the legal placement forecast `pfl`
+as profile v63 after its registered screen, owner-game floor and fresh confirmation passed against v61 and a registered
+check with v62's finalist pass passed. It buys no Placement upgrade and only rearranges the seat's own formation, so
+current behaviour and the matched free formation are one arm here, counted once, as in the October studies above. The
+failed paid-upgrade policies above remain disabled.
+
+A default bot seat facing a human plays fast native games of its live formation and of 11 candidates built from its own
+army: rows mirrored, a column back, four of the free selector's proposals, no splits, the striker rush layer on or off,
+the funded hold's fort and no split screen. It plays 9 imagined setups of 16 games against the visible opposing army and
+artifacts, with the opposing doctrine imagined and a rush persona on three setups, and takes the best formation when it
+beats the live one by 0.15. It reads only the seat's own setup, the opposing roster and artifacts, and the map; hidden
+opponent augments are not inputs. A forecast that does not finish before the human readies leaves the live formation.
+
+The evidence is in the server's `docs/ai_placement_forecast_research.md`. Each study was registered before its outcomes
+were read. LPF1 and LPF2 take independent fresh families as the confidence unit, with both seats, the three live maps,
+and rush and production opponents; LPFW takes the human games:
+
+- LPF1 (server `5e65fafe`), 8,000 fresh families: **+7.61 points per changed family, 95% +6.01 to +9.20** (4,621
+  changed families), +2.44 per seat.
+- LPFW (server `25bb9a8d`, result `4287ec5b`), the 59-game human battery with the owner's 10 recent games: `pfl`
+  moved 15 formations; **−1.46 points per changed game** in the deep fights (95% −9.58 to +7.60; the floor was −2), no
+  harm rather than a gain, and +6.78 in fast games from the humans' real openings (gate at least 0).
+- LPF2 (server `25bb9a8d`, result `96a0a895`), the fresh held-out confirmation on 16,000 new families: **+6.24 points
+  per changed family, 95% +5.15 to +7.35** (9,350 changed families); every registered gate passed.
+- LPF1, LPFW and LPF2 compared `pfl` with v61, before the finalist pass. LPFN (server `ab4e1af9`, result `2e67c93f`),
+  registered before any of LPF2's gates was read, re-fought LPF2's first 1,200 changed families with v62's finalist pass
+  on in both seats of both arms: **+4.92 points per changed family, 95% +1.81 to +7.98** (1,200 families; a check for
+  harm, which needed a mean above 0 and a lower bound of at least −2). It is the only evidence for `pfl` together with
+  the pass.
+
+Every fight ran through the authoritative ranked server session with production bot-seat search and native rollouts, and
+checked that it started from the opening the forecast scored. The live wiring reproduces the rule's values bit for bit.
+A formation applied when the live forecast finishes gives the same opening as the research arms' hook, installed when
+the session is created, on all 5,509 seats whose opening LPF1's choice moved.
+
+Adopted in server `2e67c93f` (common pin `e35992ec`); `HOC_A19_PLACEMENT_FORECAST=off` restores v62's formations. This
+is not a Placement purchase and reopens no study above.
