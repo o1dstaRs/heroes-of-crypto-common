@@ -13,6 +13,7 @@
         "zig/ffi/bridge.ts",
         "zig/ffi/bridge_core.ts",
         "zig/ffi/precheck.ts",
+        "zig/ffi/setup_net.ts",
         "zig/ffi/wasm_brain.ts",
         "zig/ffi/wasm_bridge.ts",
         "zig/parity/digest.ts",

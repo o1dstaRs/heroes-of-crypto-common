@@ -14,4 +14,5 @@ test {
     _ = @import("artifacts.zig");
     _ = @import("combat.zig");
     _ = @import("scope.zig");
+    _ = @import("setup_net.zig");
 }

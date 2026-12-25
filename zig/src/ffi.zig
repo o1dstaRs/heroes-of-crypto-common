@@ -20,6 +20,11 @@ const ai = @import("ai.zig");
 const scope = @import("scope.zig");
 const v08util = @import("v08/util.zig");
 
+comptime {
+    // The setup value net's exports (hoc_setup_*): their own handles, no engine. Browsers have no use for them.
+    if (!builtin.cpu.arch.isWasm()) _ = @import("setup_net.zig");
+}
+
 /// Bumped on any change to a signature, a struct layout or the request/snapshot format. 2: RolloutStats carries the
 /// summon counters; requests take v0.8 policies, the antithetic chance, the v1/v2 leaves and the counters. 3: requests
 /// take `bank` (scoreCandidates' bank semantics) and hoc_rollout_pairs returns per-pair records; hoc_build_info,

@@ -13,6 +13,7 @@ search rollouts on it. It is one-way: Zig never writes a battle back into TypeSc
 | bun:ffi binding, fail-safe loading and self-test | `ffi/bridge.ts` (`HocEngine`, `HocState`, `loadHocEngine`, `runHocSelfTest`) |
 | The binding without a loader (wrappers, types, self-test) | `ffi/bridge_core.ts` (re-exported by `ffi/bridge.ts`) |
 | WebAssembly module and its binding, for a browser | `zig build wasm`, `ffi/wasm_bridge.ts` (`instantiateHocWasm`, `hocWasmEngine`) |
+| The setup value net (a bot seat's opening), apart from the engine | `src/setup_net.zig`, its binding `ffi/setup_net.ts` |
 | What the library accepts, as data | `src/scope.zig` (`hoc_scope_manifest`), the TypeScript pre-check `ffi/precheck.ts` |
 | Self-test fixture (a root, two banks, TypeScript's records) | `src/selftest/` |
 | Smoke test (export, load, play, compare, overheads) | `ffi/smoke.ts` |
@@ -507,12 +508,24 @@ result): a deploy runs it on the host with `bun -e` before pointing `HOC_SIM_LIB
 
 The server installs common from a git pin, and the package ships only what `package.json` `files` names: `dist`,
 `src`, and of `zig/` exactly `zig/ffi/bridge.ts`, `zig/ffi/bridge_core.ts`, `zig/ffi/wasm_bridge.ts`,
-`zig/ffi/precheck.ts`, `zig/parity/state_export.ts` and `zig/parity/digest.ts` (the bindings, the pre-check, and the
-exporter and digest they need; each imports only from `../../src` or from each other). They stay under `zig/`:
+`zig/ffi/precheck.ts`, `zig/ffi/setup_net.ts`, `zig/parity/state_export.ts` and `zig/parity/digest.ts` (the bindings,
+the pre-check, and the exporter and digest they need; each imports only from `../../src` or from each other). They stay
+under `zig/`:
 `bridge.ts` imports `bun:ffi`, which `tsc` and the client bundle must never see, so they are not moved into `src/`. The
 library itself is not in the package: build it for the host (`-Dcommon-sha` of the pinned commit, above), copy it
 beside the server, point `HOC_SIM_LIB` at it and run `runHocSelfTest` there. `npm pack --dry-run --ignore-scripts`
 lists these files and nothing else from `zig/`; a new file a binding imports from `zig/` must join `files`.
+
+## The setup value net
+
+`src/setup_net.zig` runs the value nets that choose a ranked bot seat's upgrades, stack splits and cells (the server's
+`docs/ai_setup_value_research.md`). It shares the library with the engine and nothing else: it has its own exports
+(`hoc_setup_net_*`, `hoc_setup_side_*`) and handles, reads no battle state and needs no self-test fixture. A net reads
+each side once (`hoc_setup_side_new`) and one side against many (`hoc_setup_net_against`), so a search over a seat's
+setups pays for the opposing sides once. The TypeScript reference with the encoding is `src/simulation/setup_net.ts`, the
+binding `ffi/setup_net.ts` (`NativeSetupNet`); the server's `src/simulation/setup_value/setup_value.test.ts` compares the
+two. The arithmetic is f32 with explicit vectors and fused multiply-adds in a fixed order, so hosts agree bit for bit. The
+weights are not in the library: the server ships them as a file. The browser's module leaves the net out.
 
 ## WebAssembly (browsers)
 
