@@ -40,6 +40,7 @@ import {
     nativeTeamPolicy,
     rootStepWithoutSideEffects,
     runNativeBank,
+    runNativeTree,
     getNativeRolloutBackend,
     installNativeRolloutBackend,
     setNativeRolloutBackendForTests,
@@ -65,7 +66,7 @@ const pair = (value: number, turns = 3, extra: Partial<INativePairRecord> = {}):
 });
 
 /** A backend whose engine answers each rollouts call with the next scripted call. */
-function scriptedBackend(calls: { records: INativePairRecord[]; stop?: string }[]): {
+function scriptedBackend(calls: { records?: INativePairRecord[]; values?: number[]; stop?: string }[]): {
     native: INativeRolloutBackend;
     requests: Record<string, unknown>[];
 } {
@@ -77,9 +78,10 @@ function scriptedBackend(calls: { records: INativePairRecord[]; stop?: string }[
             rollouts: (_state, request) => {
                 requests.push(request as Record<string, unknown>);
                 const call = calls[requests.length - 1];
-                last = call.records;
-                const counted = call.records.filter((r) => r.flags === FLAGS.played || r.flags === FLAGS.aborted);
+                last = call.records ?? [];
+                const counted = last.filter((r) => r.flags === FLAGS.played || r.flags === FLAGS.aborted);
                 return {
+                    values: call.values ?? last.map(({ value }) => value),
                     turns: counted.reduce((sum, r) => sum + r.turns, 0),
                     stop: call.stop ?? "done",
                     summonSequence: 0,
@@ -522,6 +524,42 @@ describe("native bank bookkeeping", () => {
         };
         expect("reply" in run()).toBe(false);
         expect(run({ horizon: 4, first: 6 }).reply).toEqual({ horizon: 4, first: 6 });
+    });
+
+    test("a reply tree is one request over every candidate, and its answer holds their worths, then their rollouts", () => {
+        const tree = {
+            ...{ games: 40, most: 20, priors: [0.4, 0.6], faith: 4, from: 4, explore: 0.15 },
+            ...{ depth: 6, optionFaith: 8, optionExplore: 0.05 },
+        };
+        const input = bankInput({ net: { turns: 7, every: 2 }, turnLimit: 100, turnsBefore: 90 });
+        const { native, requests } = scriptedBackend([
+            { values: [0.7, Number.NEGATIVE_INFINITY, 12, 0], stop: "deadline" },
+        ]);
+        expect(runNativeTree(native, { free: () => undefined }, input, tree)).toEqual({
+            worths: [0.7, Number.NEGATIVE_INFINITY],
+            visits: [12, 0],
+            turns: 0,
+            uuid: 8,
+            stop: "deadline",
+            calls: 1,
+            played: false,
+        });
+        expect(requests).toHaveLength(1);
+        expect(requests[0]).toMatchObject({
+            candidates: input.candidates,
+            pairs: [],
+            tree,
+            net: { turns: 7, every: 2 },
+            turnBudget: 10,
+            summonSequence: 9,
+            uuidSequence: 3,
+            bank: { summonScope: "rollout" },
+        });
+        // Everything else is what a bank's request names for the same root.
+        const bank = scriptedBackend([{ records: [pair(0.5), pair(0.5), pair(0.5), pair(0.5)] }]);
+        runNativeBank(bank.native, { free: () => undefined }, input);
+        const { tree: _tree, ...grown } = requests[0];
+        expect(Object.keys(grown).sort()).toEqual(Object.keys(bank.requests[0]).sort());
     });
 
     test("materials: the mean of the finite rollouts, -Infinity when a rollout was illegal", () => {

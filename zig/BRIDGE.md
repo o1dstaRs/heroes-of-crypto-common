@@ -14,6 +14,7 @@ search rollouts on it. It is one-way: Zig never writes a battle back into TypeSc
 | The binding without a loader (wrappers, types, self-test) | `ffi/bridge_core.ts` (re-exported by `ffi/bridge.ts`) |
 | WebAssembly module and its binding, for a browser | `zig build wasm`, `ffi/wasm_bridge.ts` (`instantiateHocWasm`, `hocWasmEngine`) |
 | The fight value net (a search's leaf), with the live weights | `src/fight_net.zig`, `src/fight_net_v1.bin`, for research `ffi/fight_net.ts` |
+| The reply tree (a decision's rollouts as one tree) | `src/reply_tree.zig`, `src/rollout.zig` (`runTree`), `src/fight_moves_v1.bin` |
 | The setup value net (a bot seat's opening), apart from the engine | `src/setup_net.zig`, its binding `ffi/setup_net.ts` |
 | What the library accepts, as data | `src/scope.zig` (`hoc_scope_manifest`), the TypeScript pre-check `ffi/precheck.ts` |
 | Self-test fixture (a root, two banks, TypeScript's records) | `src/selftest/` |
@@ -311,6 +312,15 @@ exact doubles.
   `reply` model's games ask the net at their ends. The library holds the live net; its build info names it in
   `fightNet`. An `id` names another net, loaded with `ffi/fight_net.ts` (research). An older ABI 3 library ignores the
   field, so a caller must check `fightNet` first.
+- `tree` (its nine fields: `src/simulation/search_reply_tree.ts`; absent or null: off) makes the call grow one tree over
+  the candidates instead of playing `pairs`, which must be empty. The candidates share `games` rollouts, and each goes to
+  the candidate that looks best so far. In the first `depth` unit-turns after it the unit to move, of either side, is
+  given a list of moves (`v08/cand.zig`, the script's first) and takes the one that looks best by the net's word on every
+  option and the rollouts that took it; the script plays the rest. It needs a `net` with `every` and a move part, the
+  `turns` horizon, the plain chance stream and no `reply`. `out_values` receives two numbers a candidate: every worth
+  (-Infinity for a rejected one), then how many rollouts each had, also when the deadline or the turn budget cut the
+  tree; there are no pair records. A build that grows it reports `replyTree` 1 in its build info; an older ABI 3 library
+  ignores the field, so a caller must check `replyTree` first.
 - `engine`: `match` (default) reproduces runMatch's engine path; `server` the server's bot-seat deps
   (play_session.ts createBotSearchDeps: the known-paths provider, a full stat refresh and an aggression rebuild before
   every move and approach, the server's routes, damage laps marked by damage > 0 only). `server` needs
@@ -539,6 +549,15 @@ TypeScript reference of `value` is `src/simulation/fight_net.ts`; the server's
 value against the next turn's position. The search driver asks for the net with `useLeafNet`; a bank that must play in
 TypeScript keeps the script to its horizon and the linear leaf.
 
+The net's move part (`prefer`, weights in `src/fight_moves_v1.bin`) says how good each move of the unit to act looks: what
+it is, where it ends, whom it strikes and with what damage, read against the vectors the net made of the stacks
+(`read`, which `value` starts with too). The reply tree asks it at every turn it chooses. Its reference is `prefer` in
+`fight_net.ts`, and the same test compares the two.
+
+The rollouts of a decision begin alike, so each thread remembers the net's last answers by the hash of the record
+(`Memory`), and what the net made of each single stack (`Stacks`), which most positions share with an earlier one. A
+remembered answer is the net's own to the last bit.
+
 ## The setup value net
 
 `src/setup_net.zig` runs the value nets that choose a ranked bot seat's upgrades, stack splits and cells (the server's
@@ -593,13 +612,14 @@ times a rollout takes 292 ms against 194 ms with the linear leaf (M4 Max, 2026-1
 `ffi/wasm_brain.ts` runs a bot seat as the game server's brain workers do. `startWasmBrainHost(module, { commonSha,
 benchmark })` instantiates the module, refuses another common commit or a failed self-test, times the rollouts on the
 self-test fixture (`src/selftest/state.json` and `requests.json`) and installs the native rollout backend. It refuses an
-engine under `WASM_BRAIN_MIN_TURNS_PER_MS`: twice the speed at which the production ladder reaches its turn budget
-(`ZIG_BOT_SEARCH_ROLLOUT_TURNS`) before its clock (`ZIG_BOT_SEARCH_TIME_MS`), about 10.3 rollout turns per ms. A slower
-machine would stop the ladder shallower and play a weaker bot. `createWasmBotSeatBrain(seed)` is common's `BotSeatBrain`
-on the production host (`createHostBotSeatSearchDriver` with `PRODUCTION_BOT_SEAT_SEARCH_HOST` and the server's native
-harness); `brain.searchClockCuts` counts the decisions the clock still stopped before the budget. The search ends with
-the finalist pass when the clock leaves time for it (`brain.finalistPass` tells how it ended), so a slower machine drops
-some passes and keeps the ladder's moves.
+engine under `WASM_BRAIN_MIN_TURNS_PER_MS`. For the reply tree that is 38.5 rollout turns per ms, the speed at which its
+most expensive decision takes four fifths of the search's clock (`ZIG_BOT_SEARCH_TIME_MS`); for the ladder 10.3, twice the
+speed at which it reaches its turn budget (`ZIG_BOT_SEARCH_ROLLOUT_TURNS`) on the clock. A slower machine would stop the
+search early and play a weaker bot. `createWasmBotSeatBrain(seed)` is common's `BotSeatBrain` on the production host
+(`createHostBotSeatSearchDriver` with `PRODUCTION_BOT_SEAT_SEARCH_HOST` and the server's native harness);
+`brain.searchClockCuts` counts the decisions the clock still stopped before the budget. The ladder ends with the finalist
+pass when the clock leaves time for it (`brain.finalistPass` tells how it ended), so a slower machine drops some passes
+and keeps the ladder's moves.
 
 `bun zig/ffi/wasm_brain_smoke.ts [hocsim.wasm]` decides the recorded live turns in `test/fixtures/bot_seat` on the
 production ladder with the shared library and with the module (one process each) and requires the same decisions and

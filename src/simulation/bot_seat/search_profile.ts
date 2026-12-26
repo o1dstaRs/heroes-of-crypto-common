@@ -20,6 +20,7 @@ import { createV08A19SearchDriver } from "../v0_8_a19_search";
 import { createV08A19DeepFitSearchDriver } from "../v0_8_a19_deep_fit";
 
 import type { IBrainSearchLevel } from "./deepening_search";
+import type { IReplyTreeSearch } from "./reply_tree_search";
 
 /*
  * The bot seat's search profile: its identity, its scoped AI environment and the stock and deep-fit driver factories.
@@ -124,6 +125,8 @@ export interface IBotSearchDriverOptions {
     finalistPass?: boolean | TeamType;
     /** The fight value net that judges the native rollouts (../fight_net.ts); absent: the search's own leaf. */
     leafNet?: ISearchLeafNet;
+    /** Search with the reply tree instead of the ladder (./reply_tree_search.ts), a study's with its own numbers. */
+    replyTree?: boolean | IReplyTreeSearch;
     /** The ladder after the stock search; absent: BRAIN_SEARCH_LEVELS (./deepening_search.ts). */
     levels?: readonly IBrainSearchLevel[];
 }

@@ -694,7 +694,8 @@ export const V08_A19_SOURCE_LEDGER = Object.freeze([
         // Re-pinned for the bot seat's finalist pass (docs/finalist_pass_adoption.md): a search that is not asked to keep
         // what it scored decides exactly as before; the pass's rollouts have their own methods.
         // Re-pinned for the fight value net (./fight_net.ts): a driver without one asks and decides exactly as before.
-        sha256: "6c8699441da86c9861522903fba27ed13de202977e8f28773a7bb719483d49ef" as const,
+        // Re-pinned for the reply tree (./search_reply_tree.ts): a driver that grows none decides exactly as before.
+        sha256: "a73d807840d5bfb8877a4e6be37065e62ffee068e4c6b291359707dc74a1ff53" as const,
     }),
     Object.freeze({
         role: "unit-support-setup" as const,

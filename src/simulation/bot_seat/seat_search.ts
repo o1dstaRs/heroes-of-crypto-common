@@ -9,10 +9,12 @@
  * -----------------------------------------------------------------------------
  */
 
+import type { GameAction } from "../../engine/actions";
 import type { ISearchLeafNet } from "../fight_net";
 import type { ILookaheadDeps } from "../lookahead";
 import type { ISearchMatchInfo } from "../search_driver";
 import { getNativeRolloutBackend, nativeRolloutLog, type INativeRolloutStatistics } from "../native_rollouts";
+import type { Unit } from "../../units/unit";
 
 import type { FinalistPassOutcome } from "./finalist_pass";
 import { canWidenLavaRoute } from "./lava_route_search";
@@ -26,6 +28,7 @@ import {
     type BotSeatSearchDriver,
 } from "./search_profile";
 import { createNightmareEmpowerSupport } from "./nightmare_empower_support";
+import { createReplyTreeSearchDriver, REPLY_TREE, type ReplyTreeSearchDriver } from "./reply_tree_search";
 import {
     BRAIN_SEARCH_LEVELS,
     createTimedDeepeningDriver,
@@ -63,6 +66,8 @@ export const FIGHT_NET_SUFFIX = "-fight-net-v1";
  * rollout is worth the mean (the server's docs/ai_fight_value_research.md).
  */
 export const LIVE_LEAF_NET: ISearchLeafNet = Object.freeze({ turns: 7, every: 2 });
+export const REPLY_TREE_ENV = "HOC_A19_REPLY_TREE";
+export const REPLY_TREE_SUFFIX = "-reply-tree-v1";
 export const ZIG_BOT_SEARCH_REVISION = `${BOT_SEARCH_PRODUCTION_REVISION}-zig-deepening-v1`;
 export const ZIG_LAVA_ROUTE_REVISION = `${ZIG_BOT_SEARCH_REVISION}-lava-ranged-lead-v1`;
 const lavaRouteLevels = (levels: readonly IBrainSearchLevel[]): IBrainSearchLevel[] =>
@@ -105,9 +110,12 @@ export interface IBotSeatSearchHost {
     readonly finalistPass: boolean;
     /** The library's fight value net judges the Zig ladder's rollouts (LIVE_LEAF_NET; HOC_A19_FIGHT_NET). */
     readonly fightNet: boolean;
+    /** The reply tree in place of the ladder (./reply_tree_search.ts; HOC_A19_REPLY_TREE). It needs the fight net. */
+    readonly replyTree: boolean;
     /**
      * Whether another bot decision waits for this process, where one brain worker serves many fights. The finalist pass
-     * spends idle think time only: it does not start while one waits, and is dropped when one arrives.
+     * spends idle think time only: it does not start while one waits, and is dropped when one arrives. A reply tree that
+     * starts while one waits is small.
      */
     readonly anotherDecisionWaits?: () => boolean;
 }
@@ -120,11 +128,13 @@ export const PRODUCTION_BOT_SEAT_SEARCH_HOST: IBotSeatSearchHost = Object.freeze
     nightmareReadyEmpower: true,
     finalistPass: true,
     fightNet: true,
+    replyTree: false,
 });
 
 /**
- * Use the clocked 32-rollout ladder for A19 bot seats with a verified Zig backend. A host's explicit think
- * time takes precedence. The standard factory handles Premium, older profiles and the TypeScript path.
+ * Use the reply tree for A19 bot seats with a verified Zig backend, or the clocked 32-rollout ladder, which also plays the
+ * boards the tree's library refuses. A host's explicit think time takes precedence. The standard factory handles Premium,
+ * older profiles and the TypeScript path.
  */
 export const createHostBotSeatSearchDriver = (
     deps: ILookaheadDeps,
@@ -168,6 +178,11 @@ export const createHostBotSeatSearchDriver = (
         leafNet = undefined;
         nativeRolloutLog("fight-net", "this library holds no fight value net: bot seats search with the linear leaf");
     }
+    let replyTree = options.replyTree ?? host.replyTree;
+    if (replyTree && native && !native.growsReplyTrees) {
+        replyTree = false;
+        nativeRolloutLog("reply-tree", "this library grows no reply tree: bot seats search with the ladder");
+    }
     const { anotherDecisionWaits } = host;
     const zigOptions = {
         ...options,
@@ -191,6 +206,19 @@ export const createHostBotSeatSearchDriver = (
                   zigOptions,
                   lavaRouteLevels(options.levels ?? BRAIN_SEARCH_LEVELS),
               );
+    const tree =
+        zigDeepening && replyTree && leafNet
+            ? createReplyTreeSearchDriver(
+                  deps,
+                  match,
+                  profile,
+                  leafNet,
+                  timeLimit,
+                  replyTree === true ? REPLY_TREE : replyTree,
+                  anotherDecisionWaits,
+              )
+            : undefined;
+    const searches = [...(tree ? [tree] : []), timed, ...(lavaSearch ? [lavaSearch] : [])];
     const center = lavaSearch ? deps.grid.getCenterCells() : [];
     const support = zigDeepening && host.nightmareReadyEmpower ? createNightmareEmpowerSupport(deps) : undefined;
     const revision =
@@ -198,48 +226,49 @@ export const createHostBotSeatSearchDriver = (
         (nativeRolloutReuse ? ZIG_ROLLOUT_REUSE_SUFFIX : "") +
         (support ? NIGHTMARE_READY_EMPOWER_SUFFIX : "") +
         (finalistPass ? FINALIST_PASS_SUFFIX : "") +
-        (leafNet ? FIGHT_NET_SUFFIX : "");
-    let driver: IBotSearchDriver = timed;
+        (leafNet ? FIGHT_NET_SUFFIX : "") +
+        (tree ? REPLY_TREE_SUFFIX : "");
+    const ladder = (unit: Unit): IBotSearchDriver =>
+        lavaSearch &&
+        unit.getTeam() === lavaSeat &&
+        canWidenLavaRoute(unit, deps.fightProperties.getCurrentLap(), deps.grid, center)
+            ? lavaSearch
+            : timed;
+    let driver: IBotSearchDriver | ReplyTreeSearchDriver = tree ?? timed;
     return {
         ...(zigDeepening ? { searchProfileRevision: revision } : {}),
         chooseDecision: (unit, decisionVersion, incumbent, rootDecisionContext) => {
-            driver =
-                lavaSearch &&
-                unit.getTeam() === lavaSeat &&
-                canWidenLavaRoute(unit, deps.fightProperties.getCurrentLap(), deps.grid, center)
-                    ? lavaSearch
-                    : timed;
-            const stock = driver.chooseDecision(unit, decisionVersion, incumbent, rootDecisionContext);
-            return support?.choose(unit, stock, rootDecisionContext) ?? stock;
+            const decide = (search: IBotSearchDriver | ReplyTreeSearchDriver): GameAction[] | undefined => {
+                driver = search;
+                return search.chooseDecision(unit, decisionVersion, incumbent, rootDecisionContext);
+            };
+            const chosen = (tree && decide(tree)) ?? decide(ladder(unit)) ?? incumbent;
+            return support?.choose(unit, chosen, rootDecisionContext) ?? chosen;
         },
         onFightReady() {
-            timed.onFightReady();
-            lavaSearch?.onFightReady();
+            for (const search of searches) search.onFightReady();
             support?.ready();
         },
         onMatchEnd(winner, endReason) {
-            timed.onMatchEnd(winner, endReason);
-            lavaSearch?.onMatchEnd(winner, endReason);
+            for (const search of searches) search.onMatchEnd(winner, endReason);
         },
         get nativeRolloutSources() {
-            return [...timed.nativeRolloutSources, ...(lavaSearch?.nativeRolloutSources ?? [])];
+            return searches.flatMap((search) => search.nativeRolloutSources);
         },
         get clockCuts() {
-            return timed.report.clockCuts + (lavaSearch?.report.clockCuts ?? 0);
+            return searches.reduce((sum, { report }) => sum + report.clockCuts, 0);
         },
         get finalistPass() {
             return driver.finalistPass;
         },
         get statistics(): IThinkTimeStatistics {
-            const levels = { ...timed.report.levels };
-            for (const [level, count] of Object.entries(lavaSearch?.report.levels ?? {})) {
-                levels[level] = (levels[level] ?? 0) + count;
+            const levels: Record<string, number> = {};
+            for (const { report } of searches) {
+                for (const [level, count] of Object.entries(report.levels))
+                    levels[level] = (levels[level] ?? 0) + count;
             }
-            return {
-                thinkMs: timeLimit,
-                decisions: timed.report.decisions + (lavaSearch?.report.decisions ?? 0),
-                ...levels,
-            };
+            const decisions = searches.reduce((sum, { report }) => sum + report.decisions, 0);
+            return { thinkMs: timeLimit, decisions, ...levels };
         },
     };
 };

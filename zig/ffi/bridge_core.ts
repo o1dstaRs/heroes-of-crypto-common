@@ -5,6 +5,8 @@
  * state and request formats and the ownership rules are in zig/BRIDGE.md.
  */
 
+import type { ISearchReplyTree } from "../../src/simulation/search_reply_tree";
+
 /** Must equal ffi.zig ABI_VERSION. */
 export const HOC_ABI_VERSION = 3;
 
@@ -65,6 +67,8 @@ export interface IHocBuildInfo {
     replyModel?: number;
     /** the build's own fight value net (a request's `net` without an id) */
     fightNet?: string;
+    /** 1: the build grows a request's `tree` with that net */
+    replyTree?: number;
 }
 
 /** A loaded library: where it came from (a path, or the WebAssembly module's name), its symbols and identity. */
@@ -177,10 +181,14 @@ export interface IHocRolloutRequest {
     /** a fight value net judges the rollouts after at most `turns` script turns (src/simulation/fight_net.ts): the
      * build's own (needs buildInfo.fightNet), or one loaded with zig/ffi/fight_net.ts */
     net?: { id?: number; turns: number; every?: number };
+    /** the candidates share the rollouts as one tree (zig/src/reply_tree.zig) instead of playing `pairs`, which stays
+     * empty; needs buildInfo.replyTree 1 and a `net` with a move part */
+    tree?: ISearchReplyTree;
 }
 
 export interface IHocRolloutResult {
-    /** one value per completed pair (a prefix of the request's pairs; NaN for a pair the bank skipped) */
+    /** one value per completed pair (a prefix of the request's pairs; NaN for a pair the bank skipped); with a `tree` every
+     * candidate's worth (-Infinity for a rejected one), then how many rollouts each had, also when `stop` cut it */
     values: Float64Array;
     turns: number;
     stop: (typeof HOC_ROLLOUT_STOPS)[number];
@@ -271,7 +279,10 @@ export class HocEngine {
      */
     public rollouts(state: HocState, request: IHocRolloutRequest | string, deadlineNs = 0n): IHocRolloutResult {
         const json = utf8(request);
-        const cap = typeof request === "string" ? (JSON.parse(request).pairs?.length ?? 0) : request.pairs.length;
+        const { pairs, tree, candidates } = (
+            typeof request === "string" ? JSON.parse(request) : request
+        ) as IHocRolloutRequest;
+        const cap = tree ? 2 * candidates.length : (pairs?.length ?? 0);
         const out = new Float64Array(Math.max(1, cap));
         const written = this.sym.hoc_rollouts(this.ptr, state.ptr, json, json.length, out, cap, deadlineNs);
         if (written < 0) throw new HocError(this.lastError());

@@ -78,12 +78,12 @@ const ARTIFACTS = 24;
 const GAPS = 16;
 const REACHES = 15;
 
+const layer = (name: string, outputs: number, inputs: number): NetShape[] => [
+    [`${name}.weight`, outputs, inputs],
+    [`${name}.bias`, 1, outputs],
+];
 /** The model's tensors in the order of its weights, with the training code's names. */
 export const fightNetOrder = (d: number, layers: number, expand: number): NetShape[] => {
-    const layer = (name: string, outputs: number, inputs: number): NetShape[] => [
-        [`${name}.weight`, outputs, inputs],
-        [`${name}.bias`, 1, outputs],
-    ];
     const normal = (name: string): NetShape[] => layer(name, d, 1);
     const block = (name: string): NetShape[] => [
         ...normal(`${name}.n1`),
@@ -114,6 +114,61 @@ export const fightNetOrder = (d: number, layers: number, expand: number): NetSha
 export const fightNetWeightCount = (d: number, layers: number, expand: number): number =>
     netWeightCount(fightNetOrder(d, layers, expand));
 
+/** The move part of a net: it scores what the unit to move may do, reading the vectors the net made of the stacks. */
+export interface IFightMovesModel {
+    /** Width of an option's vector: 16, 32, 48 or 64. */
+    width: number;
+    /** A multiple of 8 numbers for each. */
+    heads: number;
+    expand: number;
+    /** Every tensor of `fightMovesOrder`, row by row. */
+    weights: Float32Array;
+}
+/** One thing the unit to move may do. */
+export interface IFightOption {
+    /** 1 wait, 2 defend, 3 melee, 4 shot, 5 move, 6 stone, 7 area throw, 8 spell, 9 anything else. */
+    kind: number;
+    /** What the script would do. */
+    script?: boolean;
+    /** The stack it aims at: its place in the record. */
+    target?: number;
+    /** The unit's base cell afterwards. */
+    to: readonly [x: number, y: number];
+    /** The cell it aims at. */
+    aim?: readonly [x: number, y: number];
+    /** The damage its target can expect, and whether that kills it. */
+    damage?: number;
+    kills?: boolean;
+    /** The library's number of the spell (zig/src/state.zig `CastSpell`). */
+    spell?: number;
+}
+const OPTION_KINDS = 10;
+const OPTION_SPELLS = 32;
+const OPTION_NUMBERS = 9;
+
+/** The move part's tensors in the order of its weights. */
+export const fightMovesOrder = (d: number, width: number, heads: number, expand: number): NetShape[] => [
+    ...layer("position", width, 2 * d),
+    ...layer("actor", width, d),
+    ...layer("target", width, d),
+    ["kind.weight", OPTION_KINDS, width],
+    ["spell.weight", OPTION_SPELLS + 1, width],
+    ...layer("num", width, OPTION_NUMBERS),
+    ...layer("n1", width, 1),
+    ...layer("q", width, width),
+    ...layer("kv", 2 * width, d),
+    ...layer("o", width, width),
+    ["gap.weight", 3 * GAPS, heads],
+    ["r1.weight", 3 * REACHES, heads],
+    ["r2.weight", 3 * REACHES, heads],
+    ["aim.weight", 3 * GAPS + 1, heads],
+    ...layer("n2", width, 1),
+    ...layer("f1", expand * width, width),
+    ...layer("f2", width, expand * width),
+    ...layer("out", 1, width),
+    ["scale", 1, 1],
+];
+
 const flag = (on: boolean | number): number => (on ? 1 : 0);
 const log2 = (v: number): number => Math.log2(Math.max(v, 1e-3));
 /** Rounded half to even, as the training code rounds. */
@@ -142,14 +197,30 @@ interface IPlace {
     halfWidth: number;
     halfHeight: number;
     steps: number;
+    /** Hit points it has left. */
+    pool: number;
 }
+/** What the net reads in a position; its value and its scores of the options start from here. */
+interface IReading {
+    side: number;
+    actor: number;
+    stacks: Float64Array[];
+    places: IPlace[];
+    /** Its own learned mean with the position, the enemy's, then both plain sums. */
+    pools: number[];
+}
+/** Free cells between two rectangles; 0 when they touch or overlap. */
+const between = (dx: number, dy: number, halfWidths: number, halfHeights: number): number =>
+    Math.max(0, Math.abs(dx) - halfWidths + 1, Math.abs(dy) - halfHeights + 1);
 
 /** The reference: the same numbers as the native library's, in plain TypeScript. */
 export class FightNet {
     private readonly tensors: NetTensors;
     private readonly blocks: IBlock[];
     private readonly width: number;
-    public constructor({ width, layers, expand, weights }: IFightNetModel) {
+    private readonly moves?: NetTensors;
+    private readonly heads: number;
+    public constructor({ width, layers, expand, weights }: IFightNetModel, moves?: IFightMovesModel) {
         const tensors = new NetTensors(fightNetOrder(width, layers, expand), weights);
         this.tensors = tensors;
         this.width = width;
@@ -167,13 +238,121 @@ export class FightNet {
                 theirs: tensors.table(`${name}.r2.weight`),
             };
         });
+        this.heads = moves?.heads ?? 0;
+        if (moves) {
+            this.moves = new NetTensors(fightMovesOrder(width, moves.width, moves.heads, moves.expand), moves.weights);
+        }
     }
     /** The outputs for the side of the record's acting stack. */
     public value(record: Uint8Array): number[] {
+        const { pools } = this.read(record);
+        return [...linear(this.tensors.linear("h2"), linear(this.tensors.linear("h1"), pools).map(gelu))];
+    }
+    /** A score for each option, higher is better; a difference times the part's `scale` is one in the chance to win. */
+    public prefer(record: Uint8Array, options: readonly IFightOption[]): number[] {
+        const tensors = this.moves;
+        if (!tensors) throw new Error("This net has no move part");
+        const { side, actor, stacks, places, pools } = this.read(record);
+        const me = places[actor];
+        const base = linear(tensors.linear("position"), pools.slice(0, 2 * this.width));
+        linear(tensors.linear("actor"), stacks[actor]).forEach((v, e) => (base[e] += v));
+        const keys = stacks.map((x) => linear(tensors.linear("kv"), x));
+        return options.map((option) => this.score(tensors, option, side, me, base, stacks, places, keys));
+    }
+    private score(
+        tensors: NetTensors,
+        { kind, script, target, to, aim, damage = 0, kills, spell = -1 }: IFightOption,
+        side: number,
+        me: IPlace,
+        base: Float64Array,
+        stacks: Float64Array[],
+        places: IPlace[],
+        keys: Float64Array[],
+    ): number {
+        const turned = (v: number): number => (side === 1 ? GRID - 1 - v : v);
+        const x = turned(to[0] - (me.halfWidth - 0.5));
+        const y = to[1] - (me.halfHeight - 0.5);
+        const hurt = Math.max(damage, 0);
+        const width = base.length;
+        const z = linear(tensors.linear("num"), [
+            log2(1 + hurt) / 8,
+            Math.min(hurt / Math.max(target === undefined ? 1 : places[target].pool, 1), 1.5),
+            flag(!!kills),
+            Math.min(Math.max(Math.abs(x - me.x), Math.abs(y - me.y)) / Math.max(me.steps, 1), 1.5),
+            x / 8 - 1,
+            Math.abs(y - 7.5) / 8,
+            flag(target !== undefined),
+            flag(!!aim),
+            flag(!!script),
+        ]);
+        const aimed = target === undefined ? undefined : linear(tensors.linear("target"), stacks[target]);
+        const kinds = tensors.table("kind.weight");
+        const spells = tensors.table("spell.weight");
+        for (let e = 0; e < width; e++) {
+            z[e] += base[e] + kinds[kind * width + e] + spells[(spell + 1) * width + e] + (aimed?.[e] ?? 0);
+        }
+        // It looks at every stack, with a bias from how the stack lies to where the unit would stand and to what it aims at.
+        const biases = ["gap", "r1", "r2", "aim"].map((name) => tensors.table(`${name}.weight`));
+        const rows = places.map((other) => {
+            const sides = other === me ? 2 : flag(other.own);
+            const free = between(
+                x - other.x,
+                y - other.y,
+                me.halfWidth + other.halfWidth,
+                me.halfHeight + other.halfHeight,
+            );
+            return [
+                sides * GAPS + row(free, 0, GAPS),
+                sides * REACHES + row(free - other.steps, 7, REACHES),
+                sides * REACHES + row(free - me.steps, 7, REACHES),
+                aim
+                    ? sides * GAPS +
+                      row(
+                          between(
+                              turned(aim[0]) - other.x,
+                              aim[1] - other.y,
+                              0.5 + other.halfWidth,
+                              0.5 + other.halfHeight,
+                          ),
+                          0,
+                          GAPS,
+                      )
+                    : 3 * GAPS,
+            ];
+        });
+        const query = linear(tensors.linear("q"), norm(tensors.norm("n1"), z));
+        const { heads } = this;
+        const part = width / heads;
+        const mix = new Float64Array(width);
+        for (let head = 0; head < heads; head++) {
+            const from = head * part;
+            const shares = softmax(
+                rows.map((at, j) => {
+                    let dot = 0;
+                    for (let e = 0; e < part; e++) dot += query[from + e] * keys[j][from + e];
+                    return at.reduce((sum, r, t) => sum + biases[t][r * heads + head], dot / Math.sqrt(part));
+                }),
+            );
+            for (let e = 0; e < part; e++) {
+                mix[from + e] = shares.reduce((sum, share, j) => sum + share * keys[j][width + from + e], 0);
+            }
+        }
+        const moved = linear(tensors.linear("o"), mix).map((v, e) => v + z[e]);
+        const fed = linear(
+            tensors.linear("f2"),
+            linear(tensors.linear("f1"), norm(tensors.norm("n2"), moved)).map(gelu),
+        );
+        return linear(
+            tensors.linear("out"),
+            fed.map((v, e) => v + moved[e]),
+        )[0];
+    }
+    private read(record: Uint8Array): IReading {
         const view = new DataView(record.buffer, record.byteOffset, record.byteLength);
         const count = record[0];
+        const actor = record[13];
         const block = (i: number): number => HEADER_BYTES + i * STACK_BYTES;
-        const side = record[block(record[13]) + 1];
+        const side = record[block(actor) + 1];
         const whole = this.position(record, view, side);
         const places: IPlace[] = [];
         let stacks: Float64Array[] = Array.from({ length: count }, (_, i) => {
@@ -193,7 +372,7 @@ export class FightNet {
         });
         const [mine, theirs] = pools;
         const all = [...mine.mean.map((v, e) => v + whole[e]), ...theirs.mean, ...mine.total, ...theirs.total];
-        return [...linear(this.tensors.linear("h2"), linear(this.tensors.linear("h1"), all).map(gelu))];
+        return { side, actor, stacks, places, pools: all };
     }
     /** What the whole position adds to every stack: the lap, the map, blocked cells and both sides' artifacts. */
     private position(record: Uint8Array, view: DataView, side: number): Float64Array {
@@ -249,6 +428,7 @@ export class FightNet {
             halfWidth: width / 2,
             halfHeight: height / 2,
             steps: Math.fround(n(4) + n(5)),
+            pool: Math.max(n(0) - 1, 0) * n(3) + n(2),
         };
         const alive = Math.max(n(0), 1);
         const queued = next !== NO_PLACE;
@@ -321,10 +501,11 @@ export class FightNet {
         return stacks.map((x, i) => {
             const me = places[i];
             const rows = places.map((other) => {
-                const free = Math.max(
-                    0,
-                    Math.abs(me.x - other.x) - me.halfWidth - other.halfWidth + 1,
-                    Math.abs(me.y - other.y) - me.halfHeight - other.halfHeight + 1,
+                const free = between(
+                    me.x - other.x,
+                    me.y - other.y,
+                    me.halfWidth + other.halfWidth,
+                    me.halfHeight + other.halfHeight,
                 );
                 const sides = 2 * flag(me.own) + flag(other.own);
                 return {

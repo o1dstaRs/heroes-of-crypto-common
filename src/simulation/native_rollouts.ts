@@ -57,6 +57,7 @@ import { captureDeterministicRandomState, restoreDeterministicRandomState } from
 import type { INativeHarness } from "./lookahead";
 import type { ISearchLeafNet } from "./fight_net";
 import type { ISearchReplyModel } from "./search_reply_model";
+import type { ISearchReplyTree } from "./search_reply_tree";
 import type { SearchSelectionBounds } from "./search_selection_bounds";
 import { DEFAULT_V07_VALUE_WEIGHTS } from "./v0_7_value_weights";
 
@@ -191,6 +192,8 @@ export interface INativePairRecord {
 }
 
 interface INativeRolloutCallResult {
+    /** one per pair; two per candidate for a tree (runNativeTree) */
+    values: Iterable<number>;
     turns: number;
     stop: string;
     summonSequence: number;
@@ -209,8 +212,14 @@ export interface INativeEngine {
     /**
      * `commonSha`: the commit the library was built from ("-dirty" with local zig/ changes). `replyModel` 1: it plays a
      * request's `reply` (./search_reply_model.ts). `fightNet`: the name of its own fight value net (./fight_net.ts).
+     * `replyTree` 1: it grows a request's `tree` (./search_reply_tree.ts).
      */
-    readonly buildInfo: { readonly commonSha: string; readonly replyModel?: number; readonly fightNet?: string };
+    readonly buildInfo: {
+        readonly commonSha: string;
+        readonly replyModel?: number;
+        readonly fightNet?: string;
+        readonly replyTree?: number;
+    };
 }
 
 export interface INativePairFlags {
@@ -264,6 +273,8 @@ export interface INativeRolloutBackend {
     readonly playsReplies?: boolean;
     /** The library's own fight value net. Absent: it has none, and a bank that asks one is refused. */
     readonly fightNet?: string;
+    /** The library grows a reply tree with that net (runNativeTree). */
+    readonly growsReplyTrees?: boolean;
 }
 
 export interface IBridgeModule {
@@ -398,6 +409,7 @@ function nativeRolloutBackendFor(engine: INativeEngine, modules: INativeRolloutM
         switchesRead,
         playsReplies: engine.buildInfo.replyModel === 1,
         fightNet: engine.buildInfo.fightNet,
+        growsReplyTrees: engine.buildInfo.replyTree === 1,
         flags: Object.freeze({
             played: bridge.HOC_PAIR_PLAYED,
             skippedIllegal: bridge.HOC_PAIR_SKIPPED_ILLEGAL,
@@ -892,6 +904,26 @@ export interface INativeBankResult {
     uuidNamed?: boolean;
 }
 
+/** What every request of one root holds, whatever it asks to be played. */
+const nativeBaseRequest = (native: INativeRolloutBackend, input: INativeBankInput) => ({
+    actor: input.actor,
+    actingTeam: input.actingTeam,
+    seedBase: input.seedBase,
+    chance: input.chance,
+    horizon: { mode: input.horizonMode, turns: input.turnHorizon },
+    leaf: input.leaf,
+    policies: nativeRequestPolicies(input.policies, native.switchesRead),
+    soleAbominationDefend: input.soleAbominationDefend,
+    summonIds: input.harness.summonIds,
+    // Named only when the harness names it, so a "match" harness sends the request it always sent.
+    ...(input.harness.engine !== undefined ? { engine: input.harness.engine } : {}),
+    ...(input.reply ? { reply: { horizon: input.reply.horizon, first: input.reply.first } } : {}),
+    ...(input.net ? { net: { ...input.net } } : {}),
+});
+
+const nativeDeadlineNs = (native: INativeRolloutBackend, deadlineAt: number | null): bigint =>
+    deadlineAt === null ? 0n : native.nowNs() + BigInt(Math.max(1, Math.floor((deadlineAt - performance.now()) * 1e6)));
+
 /**
  * One bank with scoreCandidates' exact loop semantics: live (no tail bounds) one call; offline with bounds one call per
  * candidate, each with the reference TypeScript would use for it. The per-pair records replay TypeScript's bookkeeping
@@ -905,25 +937,7 @@ export function runNativeBank(
 ): INativeBankResult {
     const { flags } = native;
     const R = input.rolloutCount;
-    const base = {
-        actor: input.actor,
-        actingTeam: input.actingTeam,
-        seedBase: input.seedBase,
-        chance: input.chance,
-        horizon: { mode: input.horizonMode, turns: input.turnHorizon },
-        leaf: input.leaf,
-        policies: nativeRequestPolicies(input.policies, native.switchesRead),
-        soleAbominationDefend: input.soleAbominationDefend,
-        summonIds: input.harness.summonIds,
-        // Named only when the harness names it, so a "match" harness sends the request it always sent.
-        ...(input.harness.engine !== undefined ? { engine: input.harness.engine } : {}),
-        ...(input.reply ? { reply: { horizon: input.reply.horizon, first: input.reply.first } } : {}),
-        ...(input.net ? { net: { ...input.net } } : {}),
-    };
-    const deadlineNs = (): bigint =>
-        input.deadlineAt === null
-            ? 0n
-            : native.nowNs() + BigInt(Math.max(1, Math.floor((input.deadlineAt - performance.now()) * 1e6)));
+    const base = nativeBaseRequest(native, input);
     const means: number[] = [];
     const materials: number[] = [];
     const records: INativePairRecord[] = [];
@@ -1002,7 +1016,7 @@ export function runNativeBank(
             },
         };
         requests.push(request);
-        const result = native.engine.rollouts(handle, request, deadlineNs());
+        const result = native.engine.rollouts(handle, request, nativeDeadlineNs(native, input.deadlineAt));
         calls += 1;
         const pairRecords = native.engine.rolloutPairs();
         reuse?.remember(pairRecords, flags.played, uuid, summon);
@@ -1052,6 +1066,46 @@ export function runNativeBank(
         if (result.stop !== "done") return done(result.stop);
     }
     return done("done");
+}
+
+/** What a native call leaves for the driver (SearchDriver.playNatively). */
+export type INativeCallResult = Pick<INativeBankResult, "turns" | "uuid" | "stop" | "calls" | "played">;
+
+export interface INativeTreeResult extends INativeCallResult {
+    /** per candidate: its worth (-Infinity for a rejected one) and how many rollouts it had */
+    worths: number[];
+    visits: number[];
+}
+
+/** One reply tree over `input.candidates`: one call, which a deadline ends early with what it has. Throws as runNativeBank. */
+export function runNativeTree(
+    native: INativeRolloutBackend,
+    handle: INativeStateHandle,
+    input: INativeBankInput,
+    tree: ISearchReplyTree,
+): INativeTreeResult {
+    const candidates = input.candidates.map(({ kind, actions }) => ({ kind, actions }));
+    const request = {
+        ...nativeBaseRequest(native, input),
+        candidates,
+        pairs: [],
+        tree,
+        ...(input.turnLimit === null ? {} : { turnBudget: input.turnLimit - input.turnsBefore }),
+        summonSequence: input.start.summon,
+        uuidSequence: input.start.uuid,
+        bank: { summonScope: input.harness.summonScope },
+    };
+    const result = native.engine.rollouts(handle, request, nativeDeadlineNs(native, input.deadlineAt));
+    const values = [...result.values];
+    return {
+        worths: values.slice(0, candidates.length),
+        visits: values.slice(candidates.length),
+        turns: result.turns,
+        uuid: result.uuidSequence,
+        stop: result.stop,
+        calls: 1,
+        played: result.turns > 0,
+    };
 }
 
 // ---- shadow mode -----------------------------------------------------------------------------------------------

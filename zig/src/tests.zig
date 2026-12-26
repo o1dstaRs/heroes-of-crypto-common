@@ -17,4 +17,5 @@ test {
     _ = @import("setup_net.zig");
     _ = @import("net_math.zig");
     _ = @import("fight_net.zig");
+    _ = @import("reply_tree.zig");
 }

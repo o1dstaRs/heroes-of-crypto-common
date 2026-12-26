@@ -2,12 +2,13 @@
  * A bot seat brain on the WebAssembly engine: common's BotSeatBrain with the browser's hocsim.wasm as its native
  * rollouts, searching as the game server's brain workers search with libhocsim (the production host: the Zig deepening,
  * rollout reuse and the Nightmare ready-Empower support). A host starts the engine once (its self-test, its common commit
- * and its speed), and runs brains only when it can search as deep as the server: the production ladder spends
- * ZIG_BOT_SEARCH_ROLLOUT_TURNS within ZIG_BOT_SEARCH_TIME_MS, and a slower machine would stop shallower, a weaker bot.
+ * and its speed), and runs brains only when it can search as deep as the server: the production search spends its
+ * rollouts within ZIG_BOT_SEARCH_TIME_MS, and a slower machine would stop shallower, a weaker bot.
  *
  * Importing this module loads no engine: the host passes the module's bytes. Browser-safe (no bun:ffi, no node:).
  */
 import { BotSeatBrain, type IBotSeatBrainOptions, type IBotSeatBrainSeed } from "../../src/simulation/bot_seat/brain";
+import { REPLY_TREE } from "../../src/simulation/bot_seat/reply_tree_search";
 import { SERVER_NATIVE_HARNESS } from "../../src/simulation/bot_seat/search_profile";
 import {
     createHostBotSeatSearchDriver,
@@ -37,12 +38,21 @@ import { compileHocPrecheck } from "./precheck";
 import { hocWasmEngine, instantiateHocWasm } from "./wasm_bridge";
 
 /**
- * The slowest engine a brain may search on: twice the rollout speed the production ladder needs to reach its turn
- * budget before its clock (about 10.3 rollout turns per ms). The decision's own TypeScript (restoring the state,
- * expanding the root, the pre-checks) takes the other half. The finalist pass after the ladder spends what the clock has
- * left, as on the server: a slow engine drops some passes and keeps the ladder's moves.
+ * What a rollout of the reply tree costs at most in the speed test's rollout turns, for it asks the net at every turn of
+ * the tree: the slowest of 73 recorded trees of 800 took 58,000 of them, the median 30,000 (December 26, 2026).
  */
-export const WASM_BRAIN_MIN_TURNS_PER_MS = (2 * ZIG_BOT_SEARCH_ROLLOUT_TURNS) / ZIG_BOT_SEARCH_TIME_MS;
+const TREE_ROLLOUT_TURNS = 75;
+/**
+ * The slowest engine a brain may search on, in the speed test's rollout turns per ms. For the reply tree (38.5) that is
+ * the speed at which its most expensive decision takes four fifths of the clock: all but a few ms of a decision are its
+ * rollouts. For the ladder (10.3) it is twice the speed at which its turn budget ends on the clock, as the decision's own
+ * TypeScript takes the other half; its finalist pass then spends what the clock has left, as on the server, and a slow
+ * engine drops some passes and keeps the ladder's moves.
+ */
+export const WASM_BRAIN_MIN_TURNS_PER_MS =
+    (PRODUCTION_BOT_SEAT_SEARCH_HOST.replyTree
+        ? 1.25 * TREE_ROLLOUT_TURNS * REPLY_TREE.games
+        : 2 * ZIG_BOT_SEARCH_ROLLOUT_TURNS) / ZIG_BOT_SEARCH_TIME_MS;
 
 /** What the speed test runs: zig/src/selftest's state and requests, the server's native self-test fixture. */
 export interface IWasmBrainBenchmark {

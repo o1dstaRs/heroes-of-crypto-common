@@ -31,6 +31,7 @@ const v08util = @import("v08/util.zig");
 const v08cand = @import("v08/cand.zig");
 const scope = @import("scope.zig");
 const fight_net = @import("fight_net.zig");
+const reply_tree = @import("reply_tree.zig");
 const Rng = rng_mod.Rng;
 
 const State = st.State;
@@ -301,6 +302,8 @@ pub const Request = struct {
     reply: ?ReplyModel = null,
     /// A net judges these rollouts (absent: `leaf` does), the look-ahead's own among them.
     net: ?NetLeaf = null,
+    /// The candidates share the rollouts as one tree (runTree) instead of playing `pairs`. Needs a net with a move part.
+    tree: ?reply_tree.Settings = null,
 };
 
 /// The fight value net as the leaf: a `turns` rollout stops after at most `turns` script turns, and an unfinished game is
@@ -662,6 +665,9 @@ const Session = struct {
     reply_turn: u32 = 0,
     reply_calls: u32 = 0,
     reply_cost: u64 = 0,
+    /// Request.tree: the thread's tree while a tree's rollout is played, and whether the net has seen this turn's position.
+    tree: ?*reply_tree.Tree = null,
+    seen: bool = false,
 };
 
 inline fn productive(a: rec.Action) bool {
@@ -760,6 +766,9 @@ fn simPlayTurn(s: *State, ui: u8, req: *const Request, sim: *Sim, ses: *Session,
         }
         if (req.reply) |model| {
             if (decide == v08policy.decideV08) try replyLookahead(s, ui, model, req, ses, &decision);
+        }
+        if (ses.tree) |tree| {
+            if (decide == v08policy.decideV08) try treeMove(s, ui, tree, req.net.?.net, ses, &decision);
         }
     }
     if (trace) |t| t.f(t.ctx, .decide, s, .{ .decide = .{ .unit = ui, .out = decision.slice() } }, true);
@@ -885,6 +894,110 @@ fn replyLookahead(s: *State, ui: u8, model: ReplyModel, req: *const Request, ses
     v08util.copyDecision(decision, &set.items[short[best]].d);
 }
 
+/// In the tree's unit-turns, the listed option it chooses in place of the script's move.
+fn treeMove(s: *State, ui: u8, tree: *reply_tree.Tree, net: *const fight_net.Net, ses: *Session, decision: *ai.Decision) Error!void {
+    if (ses.reply_turn > tree.settings.depth or decision.n == 0) return;
+    var c: ai.Ctx = undefined;
+    ai.initCtxInto(&c, s, ui);
+    var set: v08cand.Set = undefined;
+    const saved_unsupported = v08util.unsupported;
+    v08util.unsupported = false;
+    v08cand.enumerate(&c, decision, REPLY_OPTIONS, &set);
+    const refused = v08util.unsupported or set.incomplete;
+    v08util.unsupported = saved_unsupported;
+    // A list the port cannot trust refuses the tree.
+    if (refused) return error.UnsupportedPolicy;
+    if (set.n < 2) return;
+    const memory = fight_net.threadMemory();
+    if (!ses.seen) {
+        memory.look(net, s, ui);
+        ses.reply_cost += 1;
+    }
+    const odds = memory.judged() orelse return;
+    var options: [v08cand.MAX]fight_net.Option = undefined;
+    var keys: [v08cand.MAX]u64 = undefined;
+    for (set.slice(), 0..) |*x, i| {
+        options[i] = optionOf(s, ui, x, i == 0);
+        keys[i] = optionKey(&options[i], if (x.target >= 0) s.units[@intCast(x.target)].uid else null);
+    }
+    var liked: [v08cand.MAX]f32 = undefined;
+    if (!memory.preferred(options[0..set.n], &liked)) return;
+    var words: [v08cand.MAX]f64 = undefined;
+    for (words[0..set.n], liked[0..set.n]) |*word, x| word.* = @as(f64, x) * net.moves.?.scale;
+    const chance = 1 / (1 + cExp(-@as(f64, odds[0])));
+    const u = &s.units[ui];
+    const best = tree.choose(u.uid, u.team == ses.reply_acting, ses.reply_turn - 1, keys[0..set.n], words[0..set.n], chance) orelse return;
+    if (best != 0) v08util.copyDecision(decision, &set.items[best].d);
+}
+/// A listed option as the net's move part reads it.
+fn optionOf(s: *const State, ui: u8, x: *const v08cand.Candidate, script: bool) fight_net.Option {
+    const at = struct {
+        fn cell(c: rec.Cell) [2]f32 {
+            return .{ @floatFromInt(c.x), @floatFromInt(c.y) };
+        }
+    }.cell;
+    const Kind = fight_net.OptionKind;
+    var kind: Kind = switch (x.kind) {
+        .incumbent => .other,
+        .wait => .wait,
+        .defend => .defend,
+        .melee => .melee,
+        .shot => .shot,
+        .move => .move,
+        .mine => .stone,
+        .throw => .throw,
+        .spell => .spell,
+    };
+    // The script's move is what its last action does.
+    if (x.kind == .incumbent) for (x.d.slice()) |a| {
+        kind = switch (a) {
+            .wait_turn => .wait,
+            .defend_turn => .defend,
+            .melee_attack => .melee,
+            .range_attack => .shot,
+            .move_unit => .move,
+            .obstacle_attack => .stone,
+            .area_throw_attack => .throw,
+            .cast_spell => .spell,
+            else => kind,
+        };
+    };
+    // A target is known by its place in the net's record: the living stacks in holder order.
+    var target: i16 = -1;
+    var place: i16 = 0;
+    for (s.holder[0..s.n_holder]) |slot| {
+        if (s.units[slot].isDead()) continue;
+        if (x.target == slot) target = place;
+        place += 1;
+    }
+    const area = kind == .stone or kind == .throw or kind == .spell;
+    return .{
+        .kind = kind,
+        .script = script,
+        .target = target,
+        .to = at(x.stand orelse if (kind == .move and x.tcell != null) x.tcell.? else engine.baseCell(&s.units[ui])),
+        .aim = if (x.tcell != null and area) at(x.tcell.?) else if (target >= 0) at(engine.baseCell(&s.units[@intCast(x.target)])) else null,
+        .damage = @floatCast(x.ed),
+        .kills = x.ek != 0,
+        .spell = x.spell,
+    };
+}
+/// What an option does, wherever its list has it: the script's move and its listed twin are one. An aim counts only
+/// without a target, which other dice may have moved.
+fn optionKey(o: *const fight_net.Option, target: ?u32) u64 {
+    const cell = struct {
+        fn of(at: ?[2]f32) u64 {
+            const c = at orelse return 0;
+            return 1 + @as(u64, @intFromFloat(@max(0, c[0]))) * st.GRID + @as(u64, @intFromFloat(@max(0, c[1])));
+        }
+    }.of;
+    var key: u64 = @backingInt(o.kind);
+    key = key << 8 | @as(u64, @intCast(o.spell + 1));
+    key = key << 10 | cell(o.to);
+    key = key << 10 | if (target == null) cell(o.aim) else 0;
+    return key << 32 | if (target) |uid| @as(u64, uid) + 1 else 0;
+}
+
 /// SearchDriver.recoverNoopTurn, for every unit (the mindless one too: no retry here): advanceTowardEnemyAction when it
 /// lands, else defend_turn.
 fn recoverNoopTurn(s: *State, ui: u8, sim: *Sim) void {
@@ -952,10 +1065,9 @@ fn requireIdentity(req: *const Request) Error!void {
 
 /// What `net` gives `acting` in a game whose next unit is up; a rollout turn of work. Null when the record names no unit.
 fn netValue(net: *const fight_net.Net, s: *const State, acting: u8, ctl: *Control) ?f64 {
-    var record: [fight_net.RECORD_BYTES]u8 = undefined;
-    var odds: [fight_net.OUTPUTS]f32 = undefined;
-    const len = fight_net.write(s, s.active, &record);
-    if (!fight_net.value(net, record[0..len], &odds)) return null;
+    const memory = fight_net.threadMemory();
+    memory.look(net, s, s.active);
+    const odds = memory.judged() orelse return null;
     ctl.turns += 1;
     const chance = 1 / (1 + cExp(-@as(f64, odds[0])));
     return if (s.units[@intCast(s.active)].team == acting) chance else 1 - chance;
@@ -1037,9 +1149,12 @@ fn rolloutBody(s: *State, req: *const Request, cand: *const Candidate, r: u32, c
             s.active = -1;
             continue;
         }
+        ses.seen = false;
         if (req.net) |leaf| if (req.horizon == .turns and leaf.asks(turns)) if (netValue(leaf.net, s, acting, ctl)) |chance| {
+            ses.seen = true;
             sum += chance;
             asked += 1;
+            if (ses.tree) |tree| tree.say(turns, chance);
         };
         ses.reply_turn += 1;
         ses.reply_cost = 0;
@@ -1067,12 +1182,19 @@ fn rolloutBody(s: *State, req: *const Request, cand: *const Candidate, r: u32, c
             s.active = -1;
         }
         if (!sim.finished and s.active >= 0) {
-            if (netValue(leaf.net, s, acting, ctl)) |chance| return (sum + chance) / @as(f64, @floatFromInt(asked + 1));
+            if (netValue(leaf.net, s, acting, ctl)) |chance| {
+                if (ses.tree) |tree| {
+                    tree.say(cap, chance);
+                    tree.finish(0, 0);
+                }
+                return (sum + chance) / @as(f64, @floatFromInt(asked + 1));
+            }
         }
         const all = leaf.answers(cap);
         if (asked > 0 and all > asked) {
             const rest: f64 = @floatFromInt(all - asked);
             const result = leafValueOf(req.leaf, s, acting, sim.finished, sim.winner, req.exact_terminal);
+            if (ses.tree) |tree| tree.finish(all - asked, result);
             return (sum + result * rest) / @as(f64, @floatFromInt(all));
         }
     }
@@ -1085,6 +1207,47 @@ fn rolloutBody(s: *State, req: *const Request, cand: *const Candidate, r: u32, c
 /// the counters.
 pub fn run(root: *const State, scratch: *State, req: *const Request, out: []f64, ctl: *Control) Error!usize {
     return runRecords(root, scratch, req, out, ctl, &.{});
+}
+
+/// The request's tree (reply_tree.zig): its candidates share the rollouts. Writes each candidate's worth, then how many
+/// rollouts each had, into `out`; a deadline or turn budget ends it early with what it has. `ctl` ends with the counters.
+pub fn runTree(root: *const State, scratch: *State, req: *const Request, out: []f64, ctl: *Control) Error!usize {
+    const settings = &req.tree.?;
+    const count = req.candidates.len;
+    if (count == 0 or count > reply_tree.MOST_CANDIDATES or settings.priors.len != count or out.len < 2 * count) return error.UnsupportedCapacity;
+    const saved_catalog = ai.catalog_decisions;
+    ai.catalog_decisions = true;
+    defer ai.catalog_decisions = saved_catalog;
+    try requireIdentity(req);
+    const tree = reply_tree.own();
+    var ses: Session = .{ .tree = tree };
+    ses.tables.init(root, req);
+    const summon_start = req.summon_sequence orelse root.summon_seq;
+    var summon_seq = summon_start;
+    var uuid_seq = req.uuid_sequence orelse root.uuid_seq;
+    defer {
+        ctl.summon_sequence = summon_seq;
+        ctl.uuid_sequence = uuid_seq;
+    }
+    tree.begin(settings);
+    for (0..settings.games) |_| {
+        const k = tree.next() orelse break;
+        scratch.* = root.*;
+        scratch.summon_seq = summon_seq;
+        scratch.uuid_seq = uuid_seq;
+        scratch.id_scheme = req.id_scheme;
+        scratch.engine_mode = req.engine;
+        const value = try rolloutIn(scratch, req, &req.candidates[k], settings.from + tree.roots[k].visits, ctl, &ses);
+        summon_seq = if (req.bank.summon_per_rollout) summon_start else scratch.summon_seq;
+        uuid_seq = scratch.uuid_seq;
+        tree.credit(value orelse break);
+    }
+    for (0..count) |k| {
+        const worth, const visits = tree.worth(k);
+        out[k] = worth;
+        out[count + k] = @floatFromInt(visits);
+    }
+    return 2 * count;
 }
 
 /// `run`, also filling `records` (one per request pair while it lasts, in pair order; entries past the stop stay

@@ -11,7 +11,12 @@
 import { dlopen, FFIType, ptr } from "bun:ffi";
 
 import { HOC_LIB_PATH, requireHocLibrary, type HocState } from "./bridge";
-import { FIGHT_NET_OUTPUTS, type IFightNetModel } from "../../src/simulation/fight_net";
+import {
+    FIGHT_NET_OUTPUTS,
+    type IFightMovesModel,
+    type IFightNetModel,
+    type IFightOption,
+} from "../../src/simulation/fight_net";
 
 const P = FFIType.ptr;
 const U32 = FFIType.u32;
@@ -21,6 +26,8 @@ const SYMBOLS = {
     hoc_fight_net_free: { args: [U32], returns: FFIType.void },
     hoc_fight_record: { args: [P, P, U64, P, U64], returns: U32 },
     hoc_fight_net_value: { args: [U32, P, U64, P], returns: U32 },
+    hoc_fight_net_moves: { args: [U32, U32, U32, U32, P, U64], returns: U32 },
+    hoc_fight_net_prefer: { args: [U32, P, U64, P, U64, P], returns: U32 },
 } as const;
 type FightSymbols = ReturnType<typeof dlopen<typeof SYMBOLS>>["symbols"];
 
@@ -51,14 +58,20 @@ export class NativeFightNet {
     private readonly symbols: FightSymbols;
     private readonly out = new Float32Array(FIGHT_NET_OUTPUTS);
 
-    /** Loads `model`, or takes the library's own net without one. */
-    public constructor(model?: IFightNetModel, path = HOC_LIB_PATH) {
+    /** Loads `model` with its move part, or takes the library's own net without one. */
+    public constructor(model?: IFightNetModel, moves?: IFightMovesModel, path = HOC_LIB_PATH) {
         this.symbols = symbolsOf(path);
         this.id = 0;
         if (model) {
             const { width, layers, expand, weights } = model;
             this.id = this.symbols.hoc_fight_net_new(width, layers, expand, ptr(weights), weights.length);
             if (!this.id) throw new Error("The native library refused the fight net");
+        }
+        if (moves) {
+            const { width, heads, expand, weights } = moves;
+            if (!this.symbols.hoc_fight_net_moves(this.id, width, heads, expand, ptr(weights), weights.length)) {
+                throw new Error("The native library refused the net's move part");
+            }
         }
     }
     /** The outputs for the side of the record's acting stack. */
@@ -67,6 +80,32 @@ export class NativeFightNet {
             throw new Error("The native library refused the record");
         }
         return [...this.out];
+    }
+    /** A score for each option of the record's acting stack. */
+    public prefer(record: Uint8Array, options: readonly IFightOption[]): number[] {
+        const numbers = new Float32Array(
+            options.flatMap(({ kind, script, target = -1, to, aim = [99, 99], damage = 0, kills, spell = -1 }) => [
+                kind,
+                script ? 1 : 0,
+                target,
+                ...to,
+                ...aim,
+                damage,
+                kills ? 1 : 0,
+                spell,
+            ]),
+        );
+        const scores = new Float32Array(options.length);
+        const done = this.symbols.hoc_fight_net_prefer(
+            this.id,
+            ptr(record),
+            record.length,
+            ptr(numbers),
+            options.length,
+            ptr(scores),
+        );
+        if (!done) throw new Error("The native library refused the options");
+        return [...scores];
     }
     public free(): void {
         if (this.id) this.symbols.hoc_fight_net_free(this.id);

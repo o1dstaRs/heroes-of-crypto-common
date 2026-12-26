@@ -39,6 +39,7 @@ import {
     type IAIStrategy,
     type IDecisionContext,
     type IEnumeratedCandidate,
+    type IEnumerateOptions,
 } from "../ai";
 import {
     appendNightmareGroundWall,
@@ -119,7 +120,7 @@ import {
     getNativeRolloutBackend,
     type INativeArmyProfile,
     type INativeBankInput,
-    type INativeBankResult,
+    type INativeCallResult,
     type INativeRolloutBackend,
     type INativeRolloutStatistics,
     type INativeShadowRollout,
@@ -139,6 +140,7 @@ import {
     offerNativeFixtureBank,
     reportNativeShadowMismatch,
     runNativeBank,
+    runNativeTree,
 } from "./native_rollouts";
 import type { NativeRolloutReuse } from "./native_rollout_reuse";
 import { makeSearchChanceStream } from "./search_chance_sampling";
@@ -222,6 +224,7 @@ import {
     replySeed,
     type ISearchReplyModel,
 } from "./search_reply_model";
+import type { ISearchReplyTree, ISearchReplyTreeResult } from "./search_reply_tree";
 
 /**
  * Search reads its switches at construction and again on a few later decisions. Node tests seal those
@@ -529,11 +532,13 @@ export interface ISearchScoredCandidates {
     readonly selectable: readonly number[];
 }
 
-/** More rollouts of a decision's finalists, with the opponent looking ahead. */
+/** Rollouts of chosen candidates in a pass of their own. */
 export interface ISearchFinalistRequest {
     readonly rollouts: number;
-    readonly reply: ISearchReplyModel;
-    readonly rolloutTurns: number;
+    /** The opponent looks ahead in them; absent: the scripts play them. */
+    readonly reply?: ISearchReplyModel;
+    /** Turns the pass may spend; absent: as many as its rollouts take. */
+    readonly rolloutTurns?: number;
     /** Wall-clock deadline from the start of the pass; absent under offline deterministic work. */
     readonly deadlineMs?: number;
     /** Asked before every finalist: true drops the pass. */
@@ -548,8 +553,8 @@ export interface ISearchFinalistScores {
     readonly materials?: readonly number[];
 }
 
-/** The native library refused a finalist's bank. TypeScript is too slow for a second pass. */
-class FinalistBankRefused extends Error {}
+/** The native library refused a bank of a pass (SearchDriver.nativeOnly). */
+class NativeBankRefused extends Error {}
 
 export interface ISearchBudgetedDecision {
     readonly actions: GameAction[];
@@ -1685,6 +1690,8 @@ export class SearchDriver {
     private nativeRolloutReuse: NativeRolloutReuse | undefined;
     /** Keep what the current budgeted decision scored (ISearchDecisionBudget.keepScored), and what it kept. */
     private keepScored = false;
+    /** A pass is playing (scoreFinalists): TypeScript is too slow for the banks the native library refuses. */
+    private nativeOnly = false;
     private scored: ISearchScoredCandidates | undefined;
     /** The rollout sums and counts of the last horizon bank, by candidate (keepScored). */
     private lastTurnsBank: { sums: number[]; completed: number[] } | undefined;
@@ -2564,10 +2571,26 @@ export class SearchDriver {
         this.leafNet = net;
     }
     /**
-     * Play `candidates` of the current root `request.rollouts` more times each, on the root's own chance streams, with
-     * the opponent looking ahead (`request.reply`). One bank per candidate, so the pass can stop between them. The
-     * battle, the random state and the active unit are left as they were. With native rollouts on, a bank the library
-     * refuses drops the pass instead of playing in TypeScript.
+     * The moves of the unit at the current root as the enumerator lists them, the script's (`incumbent`) first. This
+     * driver's own rules do not narrow the list: whoever asks decides what may be played.
+     */
+    public rootCandidates(
+        unit: Unit,
+        version: string,
+        incumbent: GameAction[],
+        options: IEnumerateOptions,
+        rootDecisionContext?: IDecisionContext,
+    ): IEnumeratedCandidate[] {
+        return this.passOverRoot(
+            unit,
+            version,
+            () => enumerateCandidates(unit, this.rootContext(unit, rootDecisionContext), incumbent, options).candidates,
+        );
+    }
+    /**
+     * Play `candidates` of the current root `request.rollouts` times each, on the root's own chance streams. One bank per
+     * candidate, so the pass can stop between them. The battle, the random state and the active unit are left as they
+     * were. With native rollouts on, a bank the library refuses drops the pass instead of playing in TypeScript.
      */
     public scoreFinalists(
         unit: Unit,
@@ -2575,17 +2598,121 @@ export class SearchDriver {
         candidates: readonly IEnumeratedCandidate[],
         request: ISearchFinalistRequest,
     ): ISearchFinalistScores {
-        if (this.rolloutTurnLimit !== null || this.decisionDeadlineOverrideMs !== null || this.replyModel) {
-            throw new Error("A finalist pass cannot nest");
-        }
+        this.assertNoPass();
         if (this.oppModel) throw new Error("A finalist pass cannot be combined with SEARCH_OPP_MODEL");
         const deadlineAt = request.deadlineMs === undefined ? null : performance.now() + request.deadlineMs;
         const startTurns = this.counters.rolloutTurnsTotal;
-        const turnLimit = startTurns + request.rolloutTurns;
+        const turnLimit = request.rolloutTurns === undefined ? null : startTurns + request.rolloutTurns;
+        const overspent = (): boolean => turnLimit !== null && this.counters.rolloutTurnsTotal > turnLimit;
+        const horizon = this.turnHorizonForVersion(version, unit.getTeam());
+        const means: number[] = [];
+        const materials: number[] = [];
+        let dropped: ISearchFinalistScores["dropped"];
+        this.passOverRoot(unit, version, (seedBase) => {
+            this.nativeOnly = true;
+            this.rolloutTurnLimit = turnLimit;
+            this.replyModel = request.reply ?? null;
+            this.captureA19Material =
+                this.a19MaterialArbitration !== undefined &&
+                this.deps.fightProperties.getCurrentLap() < V08S_URGENT_FINISH_START_LAP;
+            try {
+                for (const candidate of candidates) {
+                    if (request.anotherDecisionWaits?.()) {
+                        dropped = "waiting";
+                        break;
+                    }
+                    this.resetA19MaterialEvidence();
+                    means.push(
+                        ...this.scoreCandidates(
+                            unit,
+                            [candidate],
+                            seedBase,
+                            "turns",
+                            request.rollouts,
+                            deadlineAt,
+                            horizon,
+                        ),
+                    );
+                    const evidence = this.a19MaterialEvidence as { materials: number[] } | undefined;
+                    if (evidence) materials.push(evidence.materials[0]);
+                }
+                if (!dropped && overspent()) dropped = "turns";
+            } catch (error) {
+                if (error instanceof NativeBankRefused) dropped = "refused";
+                else if (error instanceof SearchDecisionDeadlineExceeded) dropped = overspent() ? "turns" : "clock";
+                else throw error;
+            } finally {
+                this.nativeOnly = false;
+                this.rolloutTurnLimit = null;
+                this.replyModel = null;
+                this.replyRollout = null;
+                this.captureA19Material = false;
+                this.decisionBudgetExceeded = false;
+                this.resetA19MaterialEvidence();
+            }
+        });
+        return {
+            ...(dropped ? { dropped } : {}),
+            rolloutTurns: this.counters.rolloutTurnsTotal - startTurns,
+            means,
+            ...(materials.length === candidates.length ? { materials } : {}),
+        };
+    }
+    /**
+     * Grow one reply tree over `candidates` of the current root (./search_reply_tree.ts), on the root's own chance
+     * streams. The battle, the random state and the active unit are left as they were. Undefined, with nothing played,
+     * when the native library cannot: it is missing or refuses the board, or this driver has no net (useLeafNet).
+     */
+    public growReplyTree(
+        unit: Unit,
+        version: string,
+        candidates: readonly IEnumeratedCandidate[],
+        tree: ISearchReplyTree,
+        deadlineMs?: number,
+    ): ISearchReplyTreeResult | undefined {
+        this.assertNoPass();
+        if (this.nativeMode !== "on" || !this.leafNet || !this.deps.nativeHarness) return undefined;
+        const native = getNativeRolloutBackend();
+        if (!native?.growsReplyTrees) return undefined;
+        const deadlineAt = deadlineMs === undefined ? null : performance.now() + deadlineMs;
+        const horizon = this.turnHorizonForVersion(version, unit.getTeam());
+        const result = this.passOverRoot(unit, version, (seedBase) => {
+            const root = this.nativeRoot!;
+            this.nativeStats.banks += 1;
+            if (this.nativeRefusal(native, root, unit)) return undefined;
+            const start = this.nativeStart();
+            const input = this.nativeBankInput(
+                root,
+                unit,
+                candidates,
+                seedBase,
+                "turns",
+                1,
+                deadlineAt,
+                horizon,
+                false,
+                false,
+                start,
+                false,
+            );
+            return this.playNatively(native, root, unit, () => runNativeTree(native, root.handle!, input, tree));
+        });
+        if (!result) return undefined;
+        const { worths, visits, turns, stop } = result;
+        return { worths, visits, rolloutTurns: turns, cut: stop !== "done" };
+    }
+    private assertNoPass(): void {
+        const busy = this.nativeOnly || this.rolloutTurnLimit !== null || this.decisionDeadlineOverrideMs !== null;
+        if (busy) throw new Error("A pass over a root cannot nest");
+    }
+    /**
+     * Run `play` as a pass of its own over the current root: with a native root of its own, the root's private random
+     * stream installed, and the random state and the active unit restored after it.
+     */
+    private passOverRoot<Result>(unit: Unit, version: string, play: (seedBase: number) => Result): Result {
         const savedRandomState = captureDeterministicRandomState();
         const savedActive = this.deps.getActiveUnitId();
         const seedBase = this.simSeed(unit);
-        const horizon = this.turnHorizonForVersion(version, unit.getTeam());
         const outerRoot = this.nativeRoot;
         const root = this.nativeMode === "off" ? undefined : new NativeRootScope(version);
         const outerActive = root ? enterNativeRoot(root) : undefined;
@@ -2593,49 +2720,10 @@ export class SearchDriver {
             this.nativeRoot = root;
             this.nativeStats.roots += 1;
         }
-        this.rolloutTurnLimit = turnLimit;
-        this.replyModel = request.reply;
-        this.captureA19Material =
-            this.a19MaterialArbitration !== undefined &&
-            this.deps.fightProperties.getCurrentLap() < V08S_URGENT_FINISH_START_LAP;
         setDeterministicRandomSource(makeRng(seedBase));
-        const means: number[] = [];
-        const materials: number[] = [];
-        let dropped: ISearchFinalistScores["dropped"];
         try {
-            for (const candidate of candidates) {
-                if (request.anotherDecisionWaits?.()) {
-                    dropped = "waiting";
-                    break;
-                }
-                this.resetA19MaterialEvidence();
-                means.push(
-                    ...this.scoreCandidates(
-                        unit,
-                        [candidate],
-                        seedBase,
-                        "turns",
-                        request.rollouts,
-                        deadlineAt,
-                        horizon,
-                    ),
-                );
-                const evidence = this.a19MaterialEvidence as { materials: number[] } | undefined;
-                if (evidence) materials.push(evidence.materials[0]);
-            }
-            if (!dropped && this.counters.rolloutTurnsTotal > turnLimit) dropped = "turns";
-        } catch (error) {
-            if (error instanceof FinalistBankRefused) dropped = "refused";
-            else if (error instanceof SearchDecisionDeadlineExceeded)
-                dropped = this.counters.rolloutTurnsTotal > turnLimit ? "turns" : "clock";
-            else throw error;
+            return play(seedBase);
         } finally {
-            this.rolloutTurnLimit = null;
-            this.replyModel = null;
-            this.replyRollout = null;
-            this.captureA19Material = false;
-            this.decisionBudgetExceeded = false;
-            this.resetA19MaterialEvidence();
             if (root) {
                 root.close();
                 this.nativeRoot = outerRoot;
@@ -2657,12 +2745,6 @@ export class SearchDriver {
             }
             if (cleanupErrors.length) throw new SearchRollbackError(cleanupErrors);
         }
-        return {
-            ...(dropped ? { dropped } : {}),
-            rolloutTurns: this.counters.rolloutTurnsTotal - startTurns,
-            means,
-            ...(materials.length === candidates.length ? { materials } : {}),
-        };
     }
     /**
      * Whether the search's shooter-pin rule keeps `chosen` over `picked`, two finalists whose rollouts both averaged
@@ -2788,6 +2870,37 @@ export class SearchDriver {
     }
     private resetA19MaterialEvidence(): void {
         this.a19MaterialEvidence = undefined;
+    }
+    /**
+     * What enumeration reads at the root. The live root may share its one-decision matrix/path facade with it. Strict
+     * identity checks prevent an unrelated caller context from entering search; rollout contexts continue to use the
+     * original dependencies after every apply/restore edge.
+     */
+    private rootContext(unit: Unit, rootDecisionContext?: IDecisionContext): IDecisionContext {
+        const shared =
+            rootDecisionContext?.grid === this.deps.grid &&
+            rootDecisionContext.unitsHolder === this.deps.unitsHolder &&
+            rootDecisionContext.attackHandler === this.deps.attackHandler &&
+            rootDecisionContext.fightProperties === this.deps.fightProperties &&
+            rootDecisionContext.decisionOrigin === "root" &&
+            rootDecisionContext.decisionPathCatalog instanceof DecisionPathCatalog &&
+            rootDecisionContext.decisionPathCatalog.claimRootShare(
+                this.deps.pathHelper,
+                unit,
+                rootDecisionContext.matrix,
+            )
+                ? rootDecisionContext
+                : undefined;
+        return {
+            grid: this.deps.grid,
+            matrix: shared?.matrix ?? this.deps.grid.getMatrix(),
+            unitsHolder: this.deps.unitsHolder,
+            pathHelper: this.deps.pathHelper,
+            decisionPathCatalog: shared?.decisionPathCatalog,
+            attackHandler: this.deps.attackHandler,
+            fightProperties: this.deps.fightProperties,
+            decisionOrigin: "root",
+        };
     }
     /** One root: native banks share its loaded board (HOC_NATIVE_ROLLOUTS), freed when the search ends. */
     private chooseSearchDecision(
@@ -3051,33 +3164,7 @@ export class SearchDriver {
                 // Gate-1 never enumerates: the candidate pair is {incumbent, wait} by construction.
                 return this.oracle(unit, incumbent, seedBase, t0);
             }
-            // The live root may share its one-decision matrix/path facade with enumeration. Strict identity
-            // checks prevent an unrelated caller context from entering search; rollout contexts below continue
-            // to use the original dependencies after every apply/restore edge.
-            const sharedRootContext =
-                rootDecisionContext?.grid === this.deps.grid &&
-                rootDecisionContext.unitsHolder === this.deps.unitsHolder &&
-                rootDecisionContext.attackHandler === this.deps.attackHandler &&
-                rootDecisionContext.fightProperties === this.deps.fightProperties &&
-                rootDecisionContext.decisionOrigin === "root" &&
-                rootDecisionContext.decisionPathCatalog instanceof DecisionPathCatalog &&
-                rootDecisionContext.decisionPathCatalog.claimRootShare(
-                    this.deps.pathHelper,
-                    unit,
-                    rootDecisionContext.matrix,
-                )
-                    ? rootDecisionContext
-                    : undefined;
-            const context: IDecisionContext = {
-                grid: this.deps.grid,
-                matrix: sharedRootContext?.matrix ?? this.deps.grid.getMatrix(),
-                unitsHolder: this.deps.unitsHolder,
-                pathHelper: this.deps.pathHelper,
-                decisionPathCatalog: sharedRootContext?.decisionPathCatalog,
-                attackHandler: this.deps.attackHandler,
-                fightProperties: this.deps.fightProperties,
-                decisionOrigin: "root",
-            };
+            const context = this.rootContext(unit, rootDecisionContext);
             const preserveBaselineAttackTargetCoverage =
                 prioritizeV08STargetPressure ||
                 prioritizeV08SUrgency ||
@@ -6212,7 +6299,7 @@ export class SearchDriver {
         const stats = this.nativeStats;
         stats.banks += 1;
         const typeScript = (): number[] => {
-            if (this.replyModel && this.nativeMode === "on") throw new FinalistBankRefused();
+            if (this.nativeOnly && this.nativeMode === "on") throw new NativeBankRefused();
             stats.tsBanks += 1;
             const startedAt = performance.now();
             const turnsBefore = this.counters.rolloutTurnsTotal;
@@ -6249,34 +6336,13 @@ export class SearchDriver {
             return typeScript();
         }
         const native = getNativeRolloutBackend();
-        let bankRefusal = native ? this.nativeBankRefusal(root, cache) : "no_library";
-        if (native && !bankRefusal && this.replyModel && !native.playsReplies) bankRefusal = "reply_model";
-        if (native && !bankRefusal && this.leafNet && !native.fightNet) bankRefusal = "fight_net";
-        if (!native || bankRefusal) {
-            countNativeReason(stats.fallback, bankRefusal ?? "no_library");
+        if (!native) {
+            countNativeReason(stats.fallback, "no_library");
             return typeScript();
         }
-        let rootRefusal: string | undefined;
-        try {
-            rootRefusal = this.openNativeRoot(native, root, unit);
-        } catch (error) {
-            disableNativeRollouts(error);
-            rootRefusal = "circuit";
-        }
-        if (rootRefusal) {
-            if (!root.counted) {
-                root.counted = true;
-                countNativeReason(stats.rootFallback, rootRefusal);
-            }
-            countNativeReason(stats.fallback, rootRefusal.split(":")[0]);
-            return typeScript();
-        }
+        if (this.nativeRefusal(native, root, unit, cache)) return typeScript();
         const captureMaterial = this.captureA19Material && horizonMode === "turns";
-        const harness = this.deps.nativeHarness!;
-        const start = {
-            uuid: captureDeterministicRandomState().uuidSequence,
-            summon: harness.getSummonSequence?.() ?? 0,
-        };
+        const start = this.nativeStart();
         const input = this.nativeBankInput(
             root,
             unit,
@@ -6296,52 +6362,22 @@ export class SearchDriver {
             if (this.leafNet) return typeScript();
             return this.shadowNativeBank(native, root, unit, candidates, input, typeScript, captureMaterial);
         }
-        const startedAt = performance.now();
-        let result: INativeBankResult;
-        try {
-            const reuse =
-                this.nativeRolloutReuse && root.json !== undefined
-                    ? { cache: this.nativeRolloutReuse, root: root.json }
-                    : undefined;
-            result = runNativeBank(native, root.handle!, reuse ? { ...input, reuse } : input);
-        } catch (error) {
-            if (!native.isRefusal(error)) {
-                disableNativeRollouts(error);
-                countNativeReason(stats.fallback, "circuit");
-                return typeScript();
-            }
-            const message = (error as Error).message;
-            countNativeReason(stats.fallback, `refused:${nativeReason(message)}`);
-            if (message.startsWith("unsupported request")) {
-                root.refused = `request:${nativeReason(message)}`;
-                stats.precheckMisses += 1;
-            }
-            return typeScript();
-        }
-        if (result.stop !== "done" && result.stop !== "deadline" && result.stop !== "turn_budget") {
-            countNativeReason(stats.fallback, `stop:${result.stop}`);
-            return typeScript();
-        }
-        stats.nativeBanks += 1;
-        stats.nativeCalls += result.calls;
-        stats.nativeBankMs += performance.now() - startedAt;
-        stats.nativeTurns += result.turns;
-        if (this.nativeRolloutReuse) {
+        const reuse =
+            this.nativeRolloutReuse && root.json !== undefined
+                ? { cache: this.nativeRolloutReuse, root: root.json }
+                : undefined;
+        const result = this.playNatively(native, root, unit, () =>
+            runNativeBank(native, root.handle!, reuse ? { ...input, reuse } : input),
+        );
+        if (!result) return typeScript();
+        if (reuse) {
             for (const record of result.records) {
                 if (!record.reused) continue;
                 stats.reusedPairs += 1;
                 stats.reusedTurns += record.turns;
             }
         }
-        // The state a TypeScript bank leaves behind.
-        this.counters.rolloutTurnsTotal += result.turns;
-        if (result.played) this.rolloutEnemyTeam = otherTeam(unit.getTeam());
-        this.finishedSim = false;
-        this.finishedWinningTeam = null;
-        this.installNativeRandomSentinel(result.uuid);
-        root.afterNative = true;
         if (result.stop !== "done") {
-            countNativeReason(stats.stops, result.stop);
             if (result.stop === "turn_budget") this.assertBeforeDecisionDeadline(deadlineAt);
             throw new SearchDecisionDeadlineExceeded();
         }
@@ -6368,6 +6404,90 @@ export class SearchDriver {
             };
         }
         return result.means;
+    }
+    /** Why the library cannot play this root, counted; undefined once its board is loaded. */
+    private nativeRefusal(
+        native: INativeRolloutBackend,
+        root: NativeRootScope,
+        unit: Unit,
+        cache?: SearchRolloutCache,
+    ): string | undefined {
+        const stats = this.nativeStats;
+        let bankRefusal = this.nativeBankRefusal(root, cache);
+        if (!bankRefusal && this.replyModel && !native.playsReplies) bankRefusal = "reply_model";
+        if (!bankRefusal && this.leafNet && !native.fightNet) bankRefusal = "fight_net";
+        if (bankRefusal) {
+            countNativeReason(stats.fallback, bankRefusal);
+            return bankRefusal;
+        }
+        let rootRefusal: string | undefined;
+        try {
+            rootRefusal = this.openNativeRoot(native, root, unit);
+        } catch (error) {
+            disableNativeRollouts(error);
+            rootRefusal = "circuit";
+        }
+        if (rootRefusal) {
+            if (!root.counted) {
+                root.counted = true;
+                countNativeReason(stats.rootFallback, rootRefusal);
+            }
+            countNativeReason(stats.fallback, rootRefusal.split(":")[0]);
+        }
+        return rootRefusal;
+    }
+    /** The id counters a native call starts from. */
+    private nativeStart(): { uuid: number; summon: number } {
+        return {
+            uuid: captureDeterministicRandomState().uuidSequence,
+            summon: this.deps.nativeHarness?.getSummonSequence?.() ?? 0,
+        };
+    }
+    /**
+     * One call on the loaded root, which leaves the driver as a TypeScript bank does. Undefined, counted, when the library
+     * refuses it; a result whose `stop` is not "done" was cut by the deadline or the turn budget.
+     */
+    private playNatively<Result extends INativeCallResult>(
+        native: INativeRolloutBackend,
+        root: NativeRootScope,
+        unit: Unit,
+        call: () => Result,
+    ): Result | undefined {
+        const stats = this.nativeStats;
+        const startedAt = performance.now();
+        let result: Result;
+        try {
+            result = call();
+        } catch (error) {
+            if (!native.isRefusal(error)) {
+                disableNativeRollouts(error);
+                countNativeReason(stats.fallback, "circuit");
+                return undefined;
+            }
+            const message = (error as Error).message;
+            countNativeReason(stats.fallback, `refused:${nativeReason(message)}`);
+            if (message.startsWith("unsupported request")) {
+                root.refused = `request:${nativeReason(message)}`;
+                stats.precheckMisses += 1;
+            }
+            return undefined;
+        }
+        if (result.stop !== "done" && result.stop !== "deadline" && result.stop !== "turn_budget") {
+            countNativeReason(stats.fallback, `stop:${result.stop}`);
+            return undefined;
+        }
+        stats.nativeBanks += 1;
+        stats.nativeCalls += result.calls;
+        stats.nativeBankMs += performance.now() - startedAt;
+        stats.nativeTurns += result.turns;
+        this.counters.rolloutTurnsTotal += result.turns;
+        if (result.played) this.rolloutEnemyTeam = otherTeam(unit.getTeam());
+        this.finishedSim = false;
+        this.finishedWinningTeam = null;
+        this.installNativeRandomSentinel(result.uuid);
+        root.afterNative = true;
+        if (result.stop !== "done") countNativeReason(stats.stops, result.stop);
+        return result;
     }
     /** Driver-level reasons a bank stays in TypeScript: research terms the library does not play. */
     private nativeBankRefusal(root: NativeRootScope, rolloutCache: SearchRolloutCache | undefined): string | undefined {

@@ -16,6 +16,7 @@ const compare = @import("compare.zig");
 const snapshot = @import("snapshot.zig");
 const rollout = @import("rollout.zig");
 const fight_net = @import("fight_net.zig");
+const reply_tree = @import("reply_tree.zig");
 const digest = @import("digest.zig");
 const ai = @import("ai.zig");
 const scope = @import("scope.zig");
@@ -337,6 +338,33 @@ export fn hoc_fight_net_value(id: u32, record: ?[*]const u8, len: usize, out: ?[
     const net = fight_net.find(id) orelse return 0;
     return @intFromBool(fight_net.value(net, bytes(record, len), (out orelse return 0)[0..fight_net.OUTPUTS]));
 }
+/// Gives a loaded net its move part (fight_net.ts `fightMovesOrder`). Returns 0 when the net or the sizes are refused.
+export fn hoc_fight_net_moves(id: u32, width: u32, heads: u32, expand: u32, weights: ?[*]const f32, count: usize) u32 {
+    return @intFromBool(fight_net.registerMoves(id, width, heads, expand, (weights orelse return 0)[0..count]));
+}
+/// Scores `count` options of the record's acting stack into `out`. An option is ten numbers: its kind, whether the script
+/// would do it, its target (or -1), the cell it ends on, the cell it aims at (99, 99: none), damage, kill and spell (or
+/// -1). Returns 0 when the record or an option is refused or the net has no move part.
+export fn hoc_fight_net_prefer(id: u32, record: ?[*]const u8, len: usize, options: ?[*]const f32, count: usize, out: ?[*]f32) u32 {
+    const net = fight_net.find(id) orelse return 0;
+    var reading: fight_net.Reading = undefined;
+    if (count > fight_net.MOST_OPTIONS or !fight_net.read(net, bytes(record, len), &reading)) return 0;
+    var list: [fight_net.MOST_OPTIONS]fight_net.Option = undefined;
+    for (list[0..count], 0..) |*o, i| {
+        const v = (options orelse return 0)[10 * i ..][0..10];
+        o.* = .{
+            .kind = std.enums.fromInt(fight_net.OptionKind, @as(u8, @trunc(v[0]))) orelse return 0,
+            .script = v[1] > 0,
+            .target = @trunc(v[2]),
+            .to = .{ v[3], v[4] },
+            .aim = if (v[5] < 99) .{ v[5], v[6] } else null,
+            .damage = v[7],
+            .kills = v[8] > 0,
+            .spell = @trunc(v[9]),
+        };
+    }
+    return @intFromBool(fight_net.prefer(net, &reading, list[0..count], (out orelse return 0)[0..count]));
+}
 
 /// Writes the state's digest JSON (digest.zig) into `out` when it fits; returns its length either way (call again
 /// with a larger buffer when the length exceeds `cap`), or -1.
@@ -467,6 +495,46 @@ fn parseNet(v: std.json.Value, out: *?rollout.NetLeaf) ?[]const u8 {
     if (id < 0 or id > std.math.maxInt(u32)) return "id must name a loaded net";
     const net = fight_net.find(@intCast(id)) orelse return "id must name a loaded net";
     out.* = .{ .net = net, .turns = @intCast(turns.integer), .every = @intCast(every) };
+    return null;
+}
+
+/// The request's `tree` (rollout.runTree, reply_tree.Settings) into `req`; null when accepted (absent or null: off).
+fn parseTree(arena: std.mem.Allocator, v: std.json.Value, req: *rollout.Request) ?[]const u8 {
+    if (v == .null) return null;
+    if (v != .object) return "must be an object";
+    const net = req.net orelse return "needs a net";
+    if (net.net.moves == null) return "needs a net with a move part";
+    if (net.every == 0 or req.horizon != .turns or req.chance != .plain or req.reply != null or req.drop_decisions != 0 or req.pairs.len != 0)
+        return "takes the plain chance stream, the turns horizon, a net asked on the way, no reply and no pairs";
+    var settings: reply_tree.Settings = undefined;
+    const Whole = struct { json: []const u8, field: []const u8, least: i64, most: i64 };
+    inline for ([_]Whole{
+        .{ .json = "games", .field = "games", .least = 1, .most = 1_000_000 },
+        .{ .json = "most", .field = "most", .least = 1, .most = 1_000_000 },
+        .{ .json = "from", .field = "from", .least = 0, .most = 1_000_000 },
+        .{ .json = "depth", .field = "depth", .least = 0, .most = reply_tree.MOST_DEPTH },
+    }) |f| {
+        const x = rec.get(v, f.json);
+        if (x != .integer or x.integer < f.least or x.integer > f.most) return f.json ++ " is out of range";
+        @field(settings, f.field) = @intCast(x.integer);
+    }
+    inline for (.{ .{ "faith", "faith" }, .{ "explore", "explore" }, .{ "optionFaith", "option_faith" }, .{ "optionExplore", "option_explore" } }) |f| {
+        const x = rec.get(v, f[0]);
+        if (!finiteJsonNumber(x) or rec.num(x) < 0) return f[0] ++ " must be a number from 0";
+        @field(settings, f[1]) = rec.num(x);
+    }
+    // Without them a candidate or an option no rollout took would have no worth.
+    if (settings.faith == 0 or settings.option_faith == 0) return "faith and optionFaith must be above 0";
+    const priors = rec.get(v, "priors");
+    if (priors != .array or priors.array.items.len != req.candidates.len or priors.array.items.len == 0 or priors.array.items.len > reply_tree.MOST_CANDIDATES) return "priors must be a number a candidate";
+    const kept = arena.alloc(f64, priors.array.items.len) catch return "is too large";
+    for (kept, priors.array.items) |*to, x| {
+        if (!finiteJsonNumber(x)) return "priors must be a number a candidate";
+        to.* = rec.num(x);
+    }
+    settings.priors = kept;
+    if (v.object.count() != 9) return "takes games, most, from, depth, priors, faith, explore, optionFaith and optionExplore";
+    req.tree = settings;
     return null;
 }
 
@@ -732,6 +800,10 @@ fn parseRequest(e: *Engine, arena: std.mem.Allocator, h: *const Handle, json: []
     req.pairs = out_pairs;
     const budget = rec.get(v, "turnBudget");
     if (budget == .integer and budget.integer >= 0) req.turn_budget = @intCast(budget.integer);
+    if (parseTree(arena, rec.get(v, "tree"), &req)) |why| {
+        e.fail("unsupported request: tree {s}", .{why});
+        return null;
+    }
     if (!parseBank(e, rec.get(v, "bank"), &req)) return null;
     if (!parseReuseRows(e, arena, rec.get(v, "reuseRows"), &req)) return null;
     return req;
@@ -881,7 +953,8 @@ pub fn requestFor(e: *Engine, h: *const Handle, json: []const u8) ?rollout.Reque
 /// team, or -Infinity for a rejected candidate (NaN for a pair a `bank` skipped). Returns how many it wrote (a prefix
 /// when `deadline_ns` (hoc_now_ns clock, 0 = none), the request's turnBudget or `out_cap` cut it; hoc_rollout_stats
 /// says which; hoc_rollout_pairs gives every pair's record), or -1 on an unsupported or malformed request or a rollout
-/// that reached unported code (hoc_last_error; fall back to TypeScript for the decision).
+/// that reached unported code (hoc_last_error; fall back to TypeScript for the decision). A request with a `tree` writes
+/// two numbers a candidate instead (rollout.runTree) and has no pair records.
 pub export fn hoc_rollouts(eng: ?*Engine, handle: ?*const Handle, req_json: ?[*]const u8, req_len: usize, out_values: ?[*]f64, out_cap: usize, deadline_ns: u64) i32 {
     const e = eng orelse return -1;
     e.clearError();
@@ -903,7 +976,11 @@ pub export fn hoc_rollouts(eng: ?*Engine, handle: ?*const Handle, req_json: ?[*]
         };
     }
     e.n_records = req.pairs.len;
-    const written = rollout.runRecords(&h.state, &e.scratch, &req, out, &ctl, e.records[0..req.pairs.len]) catch |err| {
+    const played = if (req.tree != null)
+        rollout.runTree(&h.state, &e.scratch, &req, out, &ctl)
+    else
+        rollout.runRecords(&h.state, &e.scratch, &req, out, &ctl, e.records[0..req.pairs.len]);
+    const written = played catch |err| {
         e.stats = .{ .turns = ctl.turns, .written = 0, .stop = @backingInt(ctl.stop), .summon_sequence = ctl.summon_sequence, .uuid_sequence = ctl.uuid_sequence };
         e.fail("unsupported rollout: {s}", .{switch (err) {
             error.UnsupportedPolicy => "a unit without a policy had to play, or its policy needs a pass the port lacks",
@@ -1059,6 +1136,8 @@ fn buildManifest() !Manifest {
         try w.writer.writeAll(",\"replyModel\":1");
         // Its own fight value net, which a request's `net` asks (NetLeaf).
         try w.writer.print(",\"fightNet\":\"{s}\"", .{fight_net.LIVE_NAME});
+        // It grows a request's `tree` (reply_tree.zig) with that net.
+        try w.writer.writeAll(",\"replyTree\":1");
         try w.writer.writeByte('}');
         m.build_info = try w.toOwnedSliceSentinel(0);
     }
