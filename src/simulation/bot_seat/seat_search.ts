@@ -128,7 +128,7 @@ export const PRODUCTION_BOT_SEAT_SEARCH_HOST: IBotSeatSearchHost = Object.freeze
     nightmareReadyEmpower: true,
     finalistPass: true,
     fightNet: true,
-    replyTree: false,
+    replyTree: true,
 });
 
 /**

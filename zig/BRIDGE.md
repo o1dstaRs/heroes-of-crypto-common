@@ -621,11 +621,12 @@ search early and play a weaker bot. `createWasmBotSeatBrain(seed)` is common's `
 pass when the clock leaves time for it (`brain.finalistPass` tells how it ended), so a slower machine drops some passes
 and keeps the ladder's moves.
 
-`bun zig/ffi/wasm_brain_smoke.ts [hocsim.wasm]` decides the recorded live turns in `test/fixtures/bot_seat` on the
-production ladder with the shared library and with the module (one process each) and requires the same decisions and
-passes. On 2026-12-13 (M4 Max), before the finalist pass, the module's decisions took 55-125 ms against 44-96 ms native,
-all three identical; with the pass 101-243 ms against 83-189 ms, all three identical (2026-12-24). With the fight net
-judging the rollouts too they take 113-349 ms against 63-196 ms, all three identical (2026-12-25).
+`bun zig/ffi/wasm_brain_smoke.ts [hocsim.wasm]` decides the recorded live turns in `test/fixtures/bot_seat` with the
+production search, once on the shared library and once on the module (one process each), and requires the same decisions
+and passes. On 2026-12-13 (M4 Max), before the finalist pass, the module's decisions took 55-125 ms against 44-96 ms
+native, all three identical; with the pass 101-243 ms against 83-189 ms, all three identical (2026-12-24). With the
+fight net judging the rollouts too they took 113-349 ms against 63-196 ms, all three identical (2026-12-25). With the
+reply tree in the ladder's place they take 379-1,066 ms against 228-568 ms, all three identical (2026-12-26).
 
 ## How it is checked
 

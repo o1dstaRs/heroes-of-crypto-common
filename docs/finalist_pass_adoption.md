@@ -5,11 +5,15 @@ registered and measured in the server repository; its
 [research record](../../../../heroes-of-crypto-server/docs/ai_finalist_pass_research.md) holds the plans, every gate and
 the exploration before them. The search revision of a seat that plays it ends in `-finalist-pass-v1`.
 
+Since profile v67 (December 26, 2026) the bot seats search with the
+[reply tree](../../../../heroes-of-crypto-server/docs/ai_reply_tree_research.md) instead. The ladder and its pass, as
+described here, still play the boards the tree's library refuses, and every turn of a host that switches the tree off.
+
 ## The rule
 
-A bot seat's live search is a ladder: every candidate move is played 2, then 8, 16 and 32 times, each rung only when
-time and work allow it (`src/simulation/bot_seat/deepening_search.ts`). In ranked games on the production host it took a
-median of 0.15 to 0.55 s of the 4 s a move may take. The finalist pass uses the rest and leaves the ladder as it was:
+The ladder plays every candidate move 2, then 8, 16 and 32 times, each rung only when time and work allow it
+(`src/simulation/bot_seat/deepening_search.ts`). In ranked games on the production host it took a median of 0.15 to
+0.55 s of the 4 s a move may take. The finalist pass uses the rest and leaves the ladder as it was:
 
 - The finalists are the ladder's choice and its two best other candidates.
 - Each is played 16 more times on the ladder's own chance streams, so all finalists meet the same dice. In these games
