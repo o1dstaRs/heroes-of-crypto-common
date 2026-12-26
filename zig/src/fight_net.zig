@@ -321,8 +321,7 @@ pub fn judge(net: *const Net, r: *const Reading, out: *[OUTPUTS]f32) void {
     const d = net.width;
     var hidden: [2 * MAX_WIDTH]f32 align(64) = undefined;
     net.head1.run(&r.pools, &hidden);
-    var e: usize = 0;
-    while (e < 2 * d) : (e += W) st(hidden[e..].ptr, math.gelu(ld(hidden[e..].ptr)));
+    math.gelus(&hidden, 2 * d);
     var last: [W]f32 align(64) = undefined;
     net.head2.run(&hidden, &last);
     out.* = last[0..OUTPUTS].*;
@@ -492,8 +491,7 @@ fn readKnowing(net: *const Net, b: []const u8, r: *Reading, known: ?*Stacks) boo
             const charges = u[AT_BOOK + BOOK + k];
             if (id != 0 and charges > 0) addRow(d, h, net.items.ptr + (row + 3 * STATUSES) * d, ln(1 + number(charges)));
         }
-        var e: usize = 0;
-        while (e < d) : (e += W) st(h + e, math.gelu(ld(h + e)));
+        math.gelus(h, d);
     }
     var made: Vectors align(64) = undefined;
     net.num2.runAll(n_fresh, &hidden, d, &made, d);
@@ -764,8 +762,7 @@ pub fn prefer(net: *const Net, r: *const Reading, options: []const Option, out: 
     }
     var hidden: [MOST_OPTIONS * 4 * MAX_MOVE_WIDTH]f32 align(64) = undefined;
     m.f1.runAll(count, &tmp, a, &hidden, m.hidden);
-    var e: usize = 0;
-    while (e < count * m.hidden) : (e += W) st(hidden[e..].ptr, math.gelu(ld(hidden[e..].ptr)));
+    math.gelus(&hidden, count * m.hidden);
     m.f2.runAll(count, &hidden, m.hidden, &add, a);
     for (0..count) |i| {
         addRow(a, z[i * a ..].ptr, add[i * a ..].ptr, 1);
@@ -778,22 +775,8 @@ pub fn prefer(net: *const Net, r: *const Reading, options: []const Option, out: 
 
 /// A row of `n` scores into shares that sum to one; the rest of its `columns` get none.
 inline fn shares(row: [*]f32, n: usize, columns: usize) void {
-    for (n..columns) |j| row[j] = -std.math.inf(f32);
-    var highest = ld(row);
-    var j: usize = W;
-    while (j < columns) : (j += W) highest = @max(highest, ld(row + j));
-    const top = sp(@reduce(.Max, highest));
-    var total = sp(0);
-    j = 0;
-    while (j < columns) : (j += W) {
-        const e = ld(row + j) - top;
-        const share = @select(f32, e < sp(-86.0), sp(0.0), math.vexp(e));
-        total += share;
-        st(row + j, share);
-    }
-    const inverse = sp(1.0 / math.sum8(total));
-    j = 0;
-    while (j < columns) : (j += W) st(row + j, ld(row + j) * inverse);
+    for (n..columns) |k| row[k] = -std.math.inf(f32);
+    math.shares(row, columns);
 }
 
 /// The table row of a distance: rounded half to even as in training, then shifted and kept inside the table.
@@ -837,8 +820,7 @@ fn attend(net: *const Net, block: *const Block, n: usize, x: *Vectors, qkv: []co
     }
     var hidden: [state.MAX_UNITS * 4 * MAX_WIDTH]f32 align(64) = undefined;
     block.f1.runAll(n, &tmp, d, &hidden, net.hidden);
-    var e: usize = 0;
-    while (e < n * net.hidden) : (e += W) st(hidden[e..].ptr, math.gelu(ld(hidden[e..].ptr)));
+    math.gelus(&hidden, n * net.hidden);
     block.f2.runAll(n, &hidden, net.hidden, &add, d);
     for (0..n) |i| addRow(d, x[i * d ..].ptr, add[i * d ..].ptr, 1);
 }

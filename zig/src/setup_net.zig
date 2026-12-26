@@ -21,7 +21,6 @@ const st = math.st;
 const mad = math.mad;
 const vtanh = math.vtanh;
 const vexp = math.vexp;
-const gelu = math.gelu;
 const sum8 = math.sum8;
 const Source = math.Source;
 const Linear = math.Linear;
@@ -212,8 +211,7 @@ fn attend(d: usize, layer: *const Attention, X: *const Side, x: [*]const f32, q:
             }
         }
         layer.b0.runAll(ny, &pairs, ENEMY_PAIR, &h, PAIR_HIDDEN);
-        var at: usize = 0;
-        while (at < ny * PAIR_HIDDEN) : (at += W) st(h[at..].ptr, gelu(ld(h[at..].ptr)));
+        math.gelus(&h, ny * PAIR_HIDDEN);
         layer.b2.runAll(ny, &h, PAIR_HIDDEN, &bias, 2 * HEADS);
         for (0..HEADS) |g| {
             const qi = q + i * d + g * part;
@@ -259,8 +257,7 @@ fn attend(d: usize, layer: *const Attention, X: *const Side, x: [*]const f32, q:
     for (0..nx) |i| layer.n2.run(out + i * d, mix[i * d ..].ptr);
     var hidden: [MAX_STACKS * 2 * MAX_WIDTH]f32 align(64) = undefined;
     layer.f0.runAll(nx, &mix, d, &hidden, 2 * d);
-    e = 0;
-    while (e < nx * 2 * d) : (e += W) st(hidden[e..].ptr, gelu(ld(hidden[e..].ptr)));
+    math.gelus(&hidden, nx * 2 * d);
     layer.f3.runAll(nx, &hidden, 2 * d, &res, d);
     e = 0;
     while (e < nx * d) : (e += W) st(out + e, ld(out + e) + ld(res[e..].ptr));
@@ -288,8 +285,7 @@ pub fn read(net: *const Net, S: *Side, creatures: []const u8, numbers: [*]const 
     var g: [MAX_STACKS * MAX_WIDTH]f32 align(64) = undefined;
     var o: [MAX_STACKS * MAX_WIDTH]f32 align(64) = undefined;
     net.num0.runAll(n, numbers, NUMBERS, &g, d);
-    var at: usize = 0;
-    while (at < n * d) : (at += W) st(g[at..].ptr, gelu(ld(g[at..].ptr)));
+    math.gelus(&g, n * d);
     net.num2.runAll(n, &g, d, &o, d);
     for (creatures, 0..) |creature, i| {
         if (creature >= FREE[0]) return false;
@@ -421,8 +417,7 @@ pub fn matchup(net: *const Net, L: *const Side, R: *const Side, map: usize, terr
     var h: [4 * MAX_WIDTH]f32 align(64) = undefined;
     var odds: [2 * MAX_OUTPUTS]f32 align(64) = undefined;
     net.head0.runAll(2, &pools, 2 * d, &h, 2 * d);
-    var e: usize = 0;
-    while (e < 4 * d) : (e += W) st(h[e..].ptr, gelu(ld(h[e..].ptr)));
+    math.gelus(&h, 4 * d);
     net.head3.runAll(2, &h, 2 * d, &odds, MAX_OUTPUTS);
     for (0..net.outputs) |i| out[i] = odds[i] - odds[MAX_OUTPUTS + i] + net.bias[map * net.outputs + i];
 }

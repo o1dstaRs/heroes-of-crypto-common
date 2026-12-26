@@ -1117,19 +1117,21 @@ const Gen = struct {
         var kn: usize = n;
         @memcpy(kept[0..n], routes[0..n]);
         if (self.opt.max_moves > 0 and n > self.opt.max_moves) {
-            // Nearest-to-an-enemy destinations first (Manhattan to an enemy base cell); stable on ties.
-            var dist: [path.MAX_ROUTES]f64 = undefined;
-            for (routes[0..n], 0..) |ri, j| dist[j] = self.enemyDistance(mp.known()[ri].cell);
-            var order: [path.MAX_ROUTES]u16 = undefined;
-            for (0..n) |j| order[j] = @intCast(j);
-            const Ctx = struct { d: []const f64 };
-            std.sort.insertion(u16, order[0..n], Ctx{ .d = dist[0..n] }, struct {
-                fn lt(ctx: Ctx, a: u16, b: u16) bool {
-                    return ctx.d[a] < ctx.d[b];
-                }
-            }.lt);
+            // Nearest-to-an-enemy destinations first (Manhattan to an enemy base cell), equally near ones in the routes'
+            // order: every route's place follows from how many are nearer.
+            const enemies = self.enemyCells();
+            var dist: [path.MAX_ROUTES]u8 = undefined;
+            var places: [2 * st.GRID + 1]u16 = @splat(0);
+            for (routes[0..n], dist[0..n]) |ri, *d| {
+                d.* = enemies.distance(mp.known()[ri].cell);
+                places[@as(usize, d.*) + 1] += 1;
+            }
+            for (1..places.len) |d| places[d] += places[d - 1];
             kn = self.opt.max_moves;
-            for (0..kn) |j| kept[j] = routes[order[j]];
+            for (routes[0..n], dist[0..n]) |ri, d| {
+                if (places[d] < kn) kept[places[d]] = ri;
+                places[d] += 1;
+            }
         }
         var cand: Candidate = undefined;
         if (self.opt.enrich) {
@@ -1150,20 +1152,28 @@ const Gen = struct {
         self.moveTo(mp, r, &cand.d);
     }
 
-    fn enemyDistance(self: *const Gen, cell: Cell) f64 {
+    const Enemies = struct {
+        cells: [st.MAX_UNITS]Cell = undefined,
+        n: usize = 0,
+        /// Manhattan steps to the nearest one's base cell, 0 without any.
+        fn distance(self: *const Enemies, cell: Cell) u8 {
+            if (self.n == 0) return 0;
+            var best: u32 = std.math.maxInt(u8);
+            for (self.cells[0..self.n]) |b| best = @min(best, @abs(cell.x - b.x) + @abs(cell.y - b.y));
+            return @intCast(best);
+        }
+    };
+    fn enemyCells(self: *const Gen) Enemies {
         const s = self.c.s;
         const team = self.unit().team;
-        var best: f64 = std.math.inf(f64);
-        var any = false;
+        var out = Enemies{};
         for (s.holderOrder()) |e_slot| {
             const e = &s.units[e_slot];
             if (!e.in_holder or e.isDead() or e.team == team) continue;
-            any = true;
-            const b = engine.baseCell(e);
-            const d: f64 = @floatFromInt(@abs(cell.x - b.x) + @abs(cell.y - b.y));
-            best = @min(best, d);
+            out.cells[out.n] = engine.baseCell(e);
+            out.n += 1;
         }
-        return if (any) best else 0;
+        return out;
     }
 
     // ---- melee ----
