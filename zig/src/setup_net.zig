@@ -73,18 +73,14 @@ const Attention = struct {
         };
     }
     fn queries(l: *const Attention, d: usize, x: [*]const f32, n: usize, out: [*]f32) void {
-        var tmp: [MAX_WIDTH]f32 align(64) = undefined;
-        for (0..n) |i| {
-            l.n1.run(x + i * d, &tmp);
-            l.q.run(&tmp, out + i * d);
-        }
+        var tmp: [MAX_STACKS * MAX_WIDTH]f32 align(64) = undefined;
+        for (0..n) |i| l.n1.run(x + i * d, tmp[i * d ..].ptr);
+        l.q.runAll(n, &tmp, d, out, d);
     }
     fn keys(l: *const Attention, d: usize, x: [*]const f32, n: usize, out: [*]f32) void {
-        var tmp: [MAX_WIDTH]f32 align(64) = undefined;
-        for (0..n) |i| {
-            l.nk.run(x + i * d, &tmp);
-            l.k.run(&tmp, out + i * 2 * d);
-        }
+        var tmp: [MAX_STACKS * MAX_WIDTH]f32 align(64) = undefined;
+        for (0..n) |i| l.nk.run(x + i * d, tmp[i * d ..].ptr);
+        l.k.runAll(n, &tmp, d, out, 2 * d);
     }
 };
 
@@ -173,17 +169,19 @@ inline fn tail(p: *const [MAX_STACKS]f32, at: usize, n: usize) V {
 fn attend(d: usize, layer: *const Attention, X: *const Side, x: [*]const f32, q: [*]const f32, Y: *const Side, kv: [*]const f32, between: ?*const [MAX_STACKS * MAX_STACKS * 2]f32, front: f32, out: [*]f32) void {
     const part = d / HEADS;
     const scale = 1.0 / @sqrt(@as(f32, @floatFromInt(part)));
-    var bias: [MAX_STACKS][2 * HEADS]f32 align(64) = undefined;
-    var score: [HEADS][MAX_STACKS + W]f32 align(64) = undefined;
-    var gate: [HEADS][MAX_STACKS + W]f32 align(64) = undefined;
-    var hidden: [2 * MAX_WIDTH]f32 align(64) = undefined;
-    var tmp: [MAX_WIDTH]f32 align(64) = undefined;
-    var mix: [MAX_WIDTH]f32 align(64) = undefined;
-    var res: [MAX_WIDTH]f32 align(64) = undefined;
+    const nx = X.n;
     const ny = Y.n;
-    for (0..X.n) |i| {
+    // Every head's shares of Y's stacks, a row a stack of X, and what each row is divided by.
+    const ROW = MAX_STACKS + W;
+    var share: [HEADS][MAX_STACKS * ROW]f32 align(64) = undefined;
+    var inverse: [HEADS][MAX_STACKS]f32 = undefined;
+    var bias: [MAX_STACKS * 2 * HEADS]f32 align(64) = undefined;
+    var gate: [ROW]f32 align(64) = undefined;
+    var pairs: [MAX_STACKS * ENEMY_PAIR]f32 = undefined;
+    var h: [MAX_STACKS * PAIR_HIDDEN]f32 align(64) = undefined;
+    for (0..nx) |i| {
         // The pairs' numbers, eight pairs at a time.
-        var geo: [10][MAX_STACKS + W]f32 align(64) = undefined;
+        var geo: [10][ROW]f32 align(64) = undefined;
         var j: usize = 0;
         while (j < ny) : (j += W) {
             const yx = tail(&Y.px, j, ny);
@@ -206,61 +204,66 @@ fn attend(d: usize, layer: *const Attention, X: *const Side, x: [*]const f32, q:
             st(geo[9][j..].ptr, vtanh((yx - sp(X.px[i])) * sp(front * 0.25)));
         }
         for (0..ny) |k| {
-            var f: [ENEMY_PAIR]f32 = undefined;
+            const f = pairs[k * ENEMY_PAIR ..][0..ENEMY_PAIR];
             inline for (0..10) |e| f[e] = geo[e][k];
             if (between) |b| {
                 f[9] = b[(i * MAX_STACKS + k) * 2];
                 f[10] = b[(i * MAX_STACKS + k) * 2 + 1];
             }
-            var h: [PAIR_HIDDEN]f32 align(64) = undefined;
-            layer.b0.run(&f, &h);
-            comptime var e: usize = 0;
-            inline while (e < PAIR_HIDDEN) : (e += W) st(h[e..].ptr, gelu(ld(h[e..].ptr)));
-            layer.b2.run(&h, &bias[k]);
         }
+        layer.b0.runAll(ny, &pairs, ENEMY_PAIR, &h, PAIR_HIDDEN);
+        var at: usize = 0;
+        while (at < ny * PAIR_HIDDEN) : (at += W) st(h[at..].ptr, gelu(ld(h[at..].ptr)));
+        layer.b2.runAll(ny, &h, PAIR_HIDDEN, &bias, 2 * HEADS);
         for (0..HEADS) |g| {
             const qi = q + i * d + g * part;
+            const score = share[g][i * ROW ..].ptr;
             var top: f32 = -std.math.inf(f32);
             for (0..ny) |k| {
                 const ky = kv + k * 2 * d + g * part;
                 var s = sp(0);
                 var e: usize = 0;
                 while (e < part) : (e += W) s = mad(ld(qi + e), ld(ky + e), s);
-                score[g][k] = sum8(s) * scale + bias[k][g];
-                gate[g][k] = bias[k][HEADS + g];
-                top = @max(top, score[g][k]);
+                score[k] = sum8(s) * scale + bias[k * 2 * HEADS + g];
+                gate[k] = bias[k * 2 * HEADS + HEADS + g];
+                top = @max(top, score[k]);
             }
             for (ny..ny + W) |k| {
-                score[g][k] = top - 1000;
-                gate[g][k] = 0;
+                score[k] = top - 1000;
+                gate[k] = 0;
             }
             var total = sp(0);
             var k: usize = 0;
             while (k < ny) : (k += W) {
-                const e = ld(score[g][k..].ptr) - sp(top);
+                const e = ld(score + k) - sp(top);
                 const s = @select(f32, e < sp(-86.0), sp(0.0), vexp(e));
                 total += s;
-                st(score[g][k..].ptr, s * (sp(1.0) + vtanh(ld(gate[g][k..].ptr))));
+                st(score + k, s * (sp(1.0) + vtanh(ld(gate[k..].ptr))));
             }
-            const inverse = sp(1.0 / sum8(total));
-            var e: usize = 0;
-            while (e < part) : (e += W) {
-                var m = sp(0);
-                for (0..ny) |y| m = mad(sp(score[g][y]), ld(kv + y * 2 * d + d + g * part + e), m);
-                st(mix[g * part + e ..].ptr, m * inverse);
-            }
+            inverse[g][i] = 1.0 / sum8(total);
         }
-        layer.o.run(&mix, &res);
-        var e: usize = 0;
-        while (e < d) : (e += W) st(out + i * d + e, ld(x + i * d + e) + ld(res[e..].ptr));
-        layer.n2.run(out + i * d, &tmp);
-        layer.f0.run(&tmp, &hidden);
-        e = 0;
-        while (e < 2 * d) : (e += W) st(hidden[e..].ptr, gelu(ld(hidden[e..].ptr)));
-        layer.f3.run(&hidden, &res);
-        e = 0;
-        while (e < d) : (e += W) st(out + i * d + e, ld(out + i * d + e) + ld(res[e..].ptr));
     }
+    var mix: [MAX_STACKS * MAX_WIDTH]f32 align(64) = undefined;
+    var res: [MAX_STACKS * MAX_WIDTH]f32 align(64) = undefined;
+    for (0..HEADS) |g| {
+        math.multiply(nx, ny, part, &share[g], ROW, kv + d + g * part, 2 * d, null, mix[g * part ..].ptr, d);
+        for (0..nx) |i| {
+            const to = mix[i * d + g * part ..].ptr;
+            var e: usize = 0;
+            while (e < part) : (e += W) st(to + e, ld(to + e) * sp(inverse[g][i]));
+        }
+    }
+    layer.o.runAll(nx, &mix, d, &res, d);
+    var e: usize = 0;
+    while (e < nx * d) : (e += W) st(out + e, ld(x + e) + ld(res[e..].ptr));
+    for (0..nx) |i| layer.n2.run(out + i * d, mix[i * d ..].ptr);
+    var hidden: [MAX_STACKS * 2 * MAX_WIDTH]f32 align(64) = undefined;
+    layer.f0.runAll(nx, &mix, d, &hidden, 2 * d);
+    e = 0;
+    while (e < nx * 2 * d) : (e += W) st(hidden[e..].ptr, gelu(ld(hidden[e..].ptr)));
+    layer.f3.runAll(nx, &hidden, 2 * d, &res, d);
+    e = 0;
+    while (e < nx * d) : (e += W) st(out + e, ld(out + e) + ld(res[e..].ptr));
 }
 
 /// Reads a side (`barrels`: x and y each); false when an id, a level or a count is out of range.
@@ -282,20 +285,20 @@ pub fn read(net: *const Net, S: *Side, creatures: []const u8, numbers: [*]const 
         var e: usize = 0;
         while (e < d) : (e += W) st(common[e..].ptr, ld(common[e..].ptr) + ld(row + e));
     }
-    var g: [MAX_WIDTH]f32 align(64) = undefined;
-    var o: [MAX_WIDTH]f32 align(64) = undefined;
+    var g: [MAX_STACKS * MAX_WIDTH]f32 align(64) = undefined;
+    var o: [MAX_STACKS * MAX_WIDTH]f32 align(64) = undefined;
+    net.num0.runAll(n, numbers, NUMBERS, &g, d);
+    var at: usize = 0;
+    while (at < n * d) : (at += W) st(g[at..].ptr, gelu(ld(g[at..].ptr)));
+    net.num2.runAll(n, &g, d, &o, d);
     for (creatures, 0..) |creature, i| {
         if (creature >= FREE[0]) return false;
         S.px[i] = places[i * 3];
         S.py[i] = places[i * 3 + 1];
         S.steps[i] = places[i * 3 + 2];
-        net.num0.run(numbers + i * NUMBERS, &g);
-        var e: usize = 0;
-        while (e < d) : (e += W) st(g[e..].ptr, gelu(ld(g[e..].ptr)));
-        net.num2.run(&g, &o);
         const row = net.creature.ptr + @as(usize, creature) * d;
-        e = 0;
-        while (e < d) : (e += W) st(S.x[i * d + e ..].ptr, ld(row + e) + ld(o[e..].ptr) + ld(common[e..].ptr));
+        var e: usize = 0;
+        while (e < d) : (e += W) st(S.x[i * d + e ..].ptr, ld(row + e) + ld(o[i * d + e ..].ptr) + ld(common[e..].ptr));
     }
     for (net.selfs) |*layer| {
         var out: [MAX_STACKS * MAX_WIDTH]f32 align(64) = undefined;
@@ -344,29 +347,54 @@ fn pool(net: *const Net, x: [*]const f32, n: usize, out: [*]f32) void {
         st(out + d + e, b * sp(0.125));
     }
 }
-/// Blocked cells between two stacks' centres: within 0.7 of the line, at most four, halved. Stones and barrels, then lava.
-const Line = struct {
-    ax: f32,
-    ay: f32,
-    dx: f32,
-    dy: f32,
-    length: f32,
-    found: [2]f32 = .{ 0, 0 },
-    fn init(ax: f32, ay: f32, bx: f32, by: f32) Line {
+/// The blocked cells of a matchup: the map's stones and lava, then both sides' barrels, which count as stones.
+const MAX_CELLS = 256 + 2 * MAX_BARRELS;
+const Ground = struct {
+    x: [MAX_CELLS + W]f32 align(64),
+    y: [MAX_CELLS + W]f32 align(64),
+    /// 1 for lava.
+    lava: [MAX_CELLS + W]f32 align(64),
+    n: usize,
+    fn init(terrain: []const i8, sides: [2]*const Side) Ground {
+        var g: Ground = undefined;
+        g.n = 0;
+        var c: usize = 0;
+        while (c < terrain.len and g.n < MAX_CELLS - 2 * MAX_BARRELS) : (c += 3) g.add(terrain[c], terrain[c + 1], terrain[c + 2] == LAVA);
+        for (sides) |side| for (0..side.barrel_count) |b| g.add(side.barrels[2 * b], side.barrels[2 * b + 1], false);
+        // No cell: nothing lies within reach of it.
+        for (g.n..g.n + W) |i| {
+            g.x[i] = 1e6;
+            g.y[i] = 1e6;
+            g.lava[i] = 0;
+        }
+        return g;
+    }
+    fn add(g: *Ground, x: i8, y: i8, lava: bool) void {
+        g.x[g.n] = @floatFromInt(x);
+        g.y[g.n] = @floatFromInt(y);
+        g.lava[g.n] = @floatFromInt(@intFromBool(lava));
+        g.n += 1;
+    }
+    /// Those between two stacks' centres, stones and lava: within 0.7 of the line.
+    fn between(g: *const Ground, ax: f32, ay: f32, bx: f32, by: f32) [2]f32 {
         const dx = bx - ax;
         const dy = by - ay;
-        return .{ .ax = ax, .ay = ay, .dx = dx, .dy = dy, .length = @max(dx * dx + dy * dy, 1e-6) };
-    }
-    fn cell(l: *Line, at_x: i8, at_y: i8, lava: bool) void {
-        const x: f32 = @floatFromInt(at_x);
-        const y: f32 = @floatFromInt(at_y);
-        const t = @min(1.0, @max(0.0, ((x - l.ax) * l.dx + (y - l.ay) * l.dy) / l.length));
-        const ex = l.ax + t * l.dx - x;
-        const ey = l.ay + t * l.dy - y;
-        if (ex * ex + ey * ey < 0.49) l.found[@intFromBool(lava)] += 1;
-    }
-    fn barrels(l: *Line, side: *const Side) void {
-        for (0..side.barrel_count) |b| l.cell(side.barrels[2 * b], side.barrels[2 * b + 1], false);
+        const length = @max(dx * dx + dy * dy, 1e-6);
+        var all = sp(0);
+        var lava = sp(0);
+        var c: usize = 0;
+        while (c < g.n) : (c += W) {
+            const x = ld(g.x[c..].ptr);
+            const y = ld(g.y[c..].ptr);
+            const t = @min(sp(1.0), @max(sp(0.0), ((x - sp(ax)) * sp(dx) + (y - sp(ay)) * sp(dy)) / sp(length)));
+            const ex = sp(ax) + t * sp(dx) - x;
+            const ey = sp(ay) + t * sp(dy) - y;
+            const near = @select(f32, ex * ex + ey * ey < sp(0.49), sp(1.0), sp(0.0));
+            all += near;
+            lava += near * ld(g.lava[c..].ptr);
+        }
+        const burning = sum8(lava);
+        return .{ sum8(all) - burning, burning };
     }
 };
 /// `net.outputs` numbers for LEFT; `terrain` holds the map's blocked cells: x, y and kind (-1 stone, -3 lava) each.
@@ -374,13 +402,10 @@ pub fn matchup(net: *const Net, L: *const Side, R: *const Side, map: usize, terr
     const d = net.width;
     var lr: [MAX_STACKS * MAX_STACKS * 2]f32 = @splat(0);
     var rl: [MAX_STACKS * MAX_STACKS * 2]f32 = @splat(0);
-    if (terrain.len > 0 or L.barrel_count + R.barrel_count > 0) for (0..L.n) |i| for (0..R.n) |j| {
-        var line = Line.init(L.px[i], L.py[i], R.px[j], R.py[j]);
-        var c: usize = 0;
-        while (c < terrain.len) : (c += 3) line.cell(terrain[c], terrain[c + 1], terrain[c + 2] == LAVA);
-        line.barrels(L);
-        line.barrels(R);
-        for (line.found, 0..) |count, k| {
+    const ground = Ground.init(terrain, .{ L, R });
+    if (ground.n > 0) for (0..L.n) |i| for (0..R.n) |j| {
+        // At most four count, halved.
+        for (ground.between(L.px[i], L.py[i], R.px[j], R.py[j]), 0..) |count, k| {
             lr[(i * MAX_STACKS + j) * 2 + k] = @min(4.0, count) / 2.0;
             rl[(j * MAX_STACKS + i) * 2 + k] = @min(4.0, count) / 2.0;
         }
@@ -393,16 +418,13 @@ pub fn matchup(net: *const Net, L: *const Side, R: *const Side, map: usize, terr
     attend(d, &net.cross, R, &R.x, &R.q, L, &L.kv, &rl, 0, &x);
     pool(net, &x, R.n, pools[2 * d ..].ptr);
     @memcpy(pools[4 * d .. 6 * d], pools[0 .. 2 * d]);
-    var h: [2 * MAX_WIDTH]f32 align(64) = undefined;
-    var forward: [MAX_OUTPUTS]f32 align(64) = undefined;
-    var back: [MAX_OUTPUTS]f32 align(64) = undefined;
-    for ([_]usize{ 0, 2 * d }, [_]*[MAX_OUTPUTS]f32{ &forward, &back }) |at, to| {
-        net.head0.run(pools[at..].ptr, &h);
-        var e: usize = 0;
-        while (e < 2 * d) : (e += W) st(h[e..].ptr, gelu(ld(h[e..].ptr)));
-        net.head3.run(&h, to);
-    }
-    for (0..net.outputs) |i| out[i] = forward[i] - back[i] + net.bias[map * net.outputs + i];
+    var h: [4 * MAX_WIDTH]f32 align(64) = undefined;
+    var odds: [2 * MAX_OUTPUTS]f32 align(64) = undefined;
+    net.head0.runAll(2, &pools, 2 * d, &h, 2 * d);
+    var e: usize = 0;
+    while (e < 4 * d) : (e += W) st(h[e..].ptr, gelu(ld(h[e..].ptr)));
+    net.head3.runAll(2, &h, 2 * d, &odds, MAX_OUTPUTS);
+    for (0..net.outputs) |i| out[i] = odds[i] - odds[MAX_OUTPUTS + i] + net.bias[map * net.outputs + i];
 }
 
 // ---- the C ABI -----------------------------------------------------------------------------------------------------

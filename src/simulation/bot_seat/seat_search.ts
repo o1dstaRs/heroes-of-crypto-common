@@ -112,14 +112,14 @@ export interface IBotSeatSearchHost {
     readonly anotherDecisionWaits?: () => boolean;
 }
 
-/** The production host: every switch at its default, native rollouts on. The fight net is off until its study passes. */
+/** The production host: every switch at its default, native rollouts on. */
 export const PRODUCTION_BOT_SEAT_SEARCH_HOST: IBotSeatSearchHost = Object.freeze({
     zigDeepening: true,
     nativeRolloutsOn: true,
     nativeRolloutReuse: true,
     nightmareReadyEmpower: true,
     finalistPass: true,
-    fightNet: false,
+    fightNet: true,
 });
 
 /**
