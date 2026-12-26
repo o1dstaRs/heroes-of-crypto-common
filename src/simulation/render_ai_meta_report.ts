@@ -805,9 +805,15 @@ export function renderAiMetaReport(summaryValue: unknown, options: IRenderAiMeta
     const generatedAt = textValue(summary, ["generatedAt"], "Not reported");
     const totalGames = cohorts.reduce((sum, cohort) => sum + (cohort.games ?? 0), 0);
     const partialRun = summary.complete !== undefined && summary.complete !== true;
+    // Set by an interim merge: the summary is complete for its first pairs, and the collection goes on.
+    const plannedGames =
+        (countValue(asRecord(provenanceRecord.interim), ["plannedGamesPerCohort"]) ?? 0) * cohorts.length;
+    const interimRun = plannedGames > totalGames;
     const provenanceMaps = Array.isArray(provenanceRecord.maps) ? provenanceRecord.maps.map(String) : [];
     const reportScope = [
-        totalGames ? `${formatInteger(totalGames)} simulated fights` : "Simulated battles",
+        totalGames
+            ? `${formatInteger(totalGames)}${interimRun ? ` of ${formatInteger(plannedGames)}` : ""} simulated fights`
+            : "Simulated battles",
         cohorts.length ? `${cohorts.length} ${cohorts.length === 1 ? "cohort" : "cohorts"}` : "",
         zigSearch ? "Zig search" : "",
     ]
@@ -1028,6 +1034,11 @@ body{overflow-x:clip;background:radial-gradient(circle at 50% -12%,rgba(255,143,
   ${
       partialRun
           ? '<aside class="notice non-live-notice" aria-label="Partial-run notice"><div class="notice-mark">!</div><div><h2>Partial run — diagnostic only</h2><p>This report contains only the completed cohorts present in its source summary. Do not treat it as the requested all-cohort balance result.</p></div></aside>'
+          : ""
+  }
+  ${
+      interimRun
+          ? `<aside class="notice" aria-label="Interim result notice"><div class="notice-mark">!</div><div><h2>Interim result</h2><p>These are the first ${formatInteger(totalGames)} of ${formatInteger(plannedGames)} planned fights. The run is still going, so small differences can still turn around.</p></div></aside>`
           : ""
   }
   ${

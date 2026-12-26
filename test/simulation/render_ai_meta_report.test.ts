@@ -579,6 +579,22 @@ describe("render_ai_meta_report", () => {
         expect(html).toContain("function renderInteractions()");
     });
 
+    test("says how much of the planned run an interim result holds", () => {
+        const report = (gamesPerCohort: number, plannedGamesPerCohort: number) =>
+            renderAiMetaReport({
+                complete: true,
+                provenance: { gamesPerCohort, interim: { plannedGamesPerCohort } },
+                cohorts: ["ranked-draft", "uniform-mixed"].map((cohort) => ({ cohort, games: gamesPerCohort })),
+                rankings: {},
+            });
+        const interim = report(480, 10_080);
+        expect(interim).toContain('<p class="subtitle">960 of 20,160 simulated fights · 2 cohorts</p>');
+        expect(interim).toContain("These are the first 960 of 20,160 planned fights.");
+        const whole = report(10_080, 10_080);
+        expect(whole).toContain('<p class="subtitle">20,160 simulated fights · 2 cohorts</p>');
+        expect(whole).not.toContain("Interim result");
+    });
+
     test("labels a direct legacy four-map aggregate as non-live evidence", () => {
         const html = renderAiMetaReport({
             provenance: { maps: [1, 2, 3, 4] },
