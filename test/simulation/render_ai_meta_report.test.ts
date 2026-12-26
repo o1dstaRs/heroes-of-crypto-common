@@ -89,6 +89,23 @@ describe("render_ai_meta_report", () => {
         expect(html).toContain('timeZoneName:"short"');
     });
 
+    test("says when the live AI played every seat", () => {
+        const report = (searchBackend: string) =>
+            renderAiMetaReport({
+                provenance: {
+                    fightVersion: "v0.8",
+                    fightProfile: { candidateId: "a19", studyProfile: "premium-ranked-current-v1", searchBackend },
+                },
+                cohorts: [{ cohort: "ranked-draft", games: 4002 }],
+                rankings: {},
+            });
+        const live = report("verified-zig-live");
+        expect(live).toContain("4,002 simulated fights · 1 cohort · Zig search");
+        expect(live).toContain("v0.8 + A19 · the live bot seat");
+        expect(live).toContain("Both seats are the live ranked AI.");
+        expect(report("verified-zig-deepening")).not.toContain("Both seats are the live ranked AI.");
+    });
+
     test("missing run times stay explicit instead of becoming invalid dates or invented durations", () => {
         const html = renderAiMetaReport({ rankings: {} });
         const metadata = html.match(/<dl class="run-meta"[\s\S]*?<\/dl>/)![0];

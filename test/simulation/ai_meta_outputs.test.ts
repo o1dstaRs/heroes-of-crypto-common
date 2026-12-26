@@ -3,7 +3,8 @@ import { aiMetaOutputContract } from "../../src/simulation/ai_meta_outputs";
 
 describe("AI meta CLI output contract", () => {
     it("keeps current native observations separate from historical exploratory policies", () => {
-        expect(aiMetaOutputContract("ranked-current-a19-work", {}).studyProfile).toBe("premium-ranked-current-v1");
+        for (const profile of ["ranked-current-a19-work", "ranked-current-zig-work", "ranked-current-live-work"])
+            expect(aiMetaOutputContract(profile, {}).studyProfile).toBe("premium-ranked-current-v1");
         expect(() =>
             aiMetaOutputContract("ranked-current-a19-work", { AI_META_STUDY_PROFILE: "premium-ranked-v4" }),
         ).toThrow("separate");

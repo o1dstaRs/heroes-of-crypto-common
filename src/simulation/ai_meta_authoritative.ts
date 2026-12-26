@@ -35,6 +35,7 @@ import {
     materializeRankedRoster,
     aiMetaSynergyLevel,
     prepareMetaPair,
+    type IAiMetaArmy,
     type IAiMetaPairRecord,
     type IAiMetaRunOptions,
 } from "./ai_meta_cohorts_core";
@@ -45,13 +46,16 @@ import {
     type IAiMetaDraftEvidence,
     type IAiMetaFightEvidence,
 } from "./ai_meta_evidence";
-import { aiMetaServerRoot } from "./ai_meta_authoritative_source";
+import { AI_META_SERVER_MODULES, aiMetaServerRoot } from "./ai_meta_authoritative_source";
 import { assertAuthoritativeMetaCommon } from "./ai_meta_authoritative_resolution";
 import { premiumStudyDoctrine, PREMIUM_META_CURRENT_STUDY } from "./ai_meta_study";
 import { createV08A19Strategy } from "../ai/versions/v0_8_a19_profile";
 import type { IAiMetaRuntimeAdapter } from "./ai_meta_runtime_adapter";
 import type { IMatchConfig } from "./battle_engine";
+import type { createHostBotSeatSearchDriver } from "./bot_seat/seat_search";
+import type { ILookaheadDeps } from "./lookahead";
 import { getNativeRolloutBackend, type INativeRolloutStatistics } from "./native_rollouts";
+import type { ISearchMatchInfo } from "./search_driver";
 
 type Budget = { v3: boolean; contextual: boolean; delivery: boolean };
 type Decision = {
@@ -85,7 +89,32 @@ interface NativeManager {
     ): { hideOpponentRosterDuringSetup: boolean; units: { team: number; placed: boolean; cells: unknown[] }[] };
     stop(): void;
 }
+interface LiveSeat {
+    creatures: readonly number[];
+    tier1: number;
+    tier2: number;
+    doctrine: number;
+    deliveryDraft: boolean;
+}
+/** Both seats' upgrades and layouts, which only the server reads. */
+type LivePlans = object;
+/**
+ * The server's default bot seat as it plays today (its src/simulation/premium_collection/live_play.ts): the learned draft,
+ * the learned setup and the live search, with fixed work in place of the live game's clock.
+ */
+interface LivePlay {
+    draft(pick: PickDocument, team: TeamType): number;
+    pairSetups(game: { gameId: string; map: number; left: LiveSeat; right: LiveSeat }): [LivePlans, LivePlans];
+    lay(session: NativeSession, plans: LivePlans): void;
+    checkLaid(session: NativeSession, plans: LivePlans): void;
+    search(
+        deps: ILookaheadDeps,
+        match: ISearchMatchInfo,
+        fight: { map: number; left: readonly number[]; right: readonly number[] },
+    ): { driver: ReturnType<typeof createHostBotSeatSearchDriver>; revision: string };
+}
 interface Server {
+    live?: LivePlay;
     PlaySessionManager: new (options: Record<string, unknown>) => NativeManager;
     placementOptions: Record<string, unknown>;
     bundle(pick: PickDocument, team: TeamType, offers: readonly (readonly number[])[]): Decision;
@@ -168,23 +197,28 @@ function draft(
             const view = getPickTeamView(observed, team),
                 doc = documentFor(observed, gameId, map, flags);
             let action: PickAction, ids: number[], selected: number, chosen: Decision | undefined;
+            // The learned draft decides; where it moves the live layers' pick, that spends none of their one-shot budgets.
+            const learned = (layers: Decision): Decision => {
+                const choice = server.live?.draft(doc, team);
+                return choice === undefined || choice === layers.choice ? layers : { choice, consumeOverride: false };
+            };
             if (phase.phase === PBTypes.PickPhaseVals.DOCTRINE) {
                 ids = [1, 2, 3];
                 selected = premiumStudyDoctrine(seed, nameForTeam(team));
                 action = { type: "select_doctrine", team, doctrine: selected };
             } else if (phase.phase === PBTypes.PickPhaseVals.INITIAL_PICK) {
                 ids = view.bundles.map((_, i) => i);
-                chosen = server.bundle(doc, team, view.bundles);
+                chosen = learned(server.bundle(doc, team, view.bundles));
                 selected = chosen.choice!;
                 action = { type: "select_bundle", team, bundleIndex: selected };
             } else if (phase.phase === PBTypes.PickPhaseVals.ARTIFACT_2) {
                 ids = [...view.tier2Offers];
-                selected = server.tier2(doc, team, ids, own.creatures);
+                selected = server.live?.draft(doc, team) ?? server.tier2(doc, team, ids, own.creatures);
                 action = { type: "select_tier2", team, artifactId: selected };
             } else {
                 assert.equal(phase.phase, PBTypes.PickPhaseVals.PICK);
                 ids = getVisibleCreatureChoices(observed, team);
-                chosen = server.creature(doc, team, phase.creatureLevel, ids);
+                chosen = learned(server.creature(doc, team, phase.creatureLevel, ids));
                 selected = chosen.choice!;
                 if (
                     phase.creatureLevel === 4 &&
@@ -234,7 +268,7 @@ function draft(
     }
     const rankedDraft: IAiMetaDraftEvidence = {
         seed,
-        policy: "authoritative-current-ranked-default-v1",
+        policy: server.live ? "authoritative-learned-draft-v1" : "authoritative-current-ranked-default-v1",
         unusedObservationFeatures: [],
         authoritativeState: flags,
         doctrines: { a: state.left.doctrine, b: state.right.doctrine },
@@ -282,7 +316,25 @@ const augmentsFor = (fp: FightProperties, team: TeamType): ISetupAugmentChoice[]
         { kind: "Empower" as const, value: fp.getAugmentEmpower(team) },
     ].filter((x) => x.value > 0);
 
-function nativeOpening(server: Server, prepared: Prepared, aIsGreen: boolean) {
+/** The setups the live AI chooses for a matchup's two fights. */
+function livePairSetups(live: LivePlay, prepared: Prepared): [LivePlans, LivePlans] {
+    const flags = prepared.evidence!.rankedDraft?.authoritativeState;
+    const seat = (army: IAiMetaArmy, side: "a" | "b"): LiveSeat => ({
+        creatures: army.creatureIds,
+        tier1: army.artifactT1.id,
+        tier2: army.artifactT2.id,
+        doctrine: army.doctrine,
+        deliveryDraft: flags?.[side].delivery ?? false,
+    });
+    return live.pairSetups({
+        gameId: `sim-${prepared.combatSeed}`,
+        map: prepared.map,
+        left: seat(prepared.armyA, "a"),
+        right: seat(prepared.armyB, "b"),
+    });
+}
+
+function nativeOpening(server: Server, prepared: Prepared, aIsGreen: boolean, plans?: LivePlans) {
     FightStateManager.getInstance();
     const priorRandom = getDeterministicRandomSource(),
         own = aIsGreen ? [prepared.armyA, prepared.armyB] : [prepared.armyB, prepared.armyA];
@@ -318,6 +370,7 @@ function nativeOpening(server: Server, prepared: Prepared, aIsGreen: boolean) {
         });
         const session = manager.sessions.get(gameId)!;
         assert.deepEqual(session.fightProperties.getSynergyVariants(), prepared.evidence!.synergyVariants);
+        if (plans) server.live!.lay(session, plans);
         for (const team of teams) {
             const viewer = manager.getSnapshot(gameId, team === teams[0] ? "L" : "R");
             assert.equal(viewer.hideOpponentRosterDuringSetup, false);
@@ -396,10 +449,12 @@ function nativeOpening(server: Server, prepared: Prepared, aIsGreen: boolean) {
         // relative power. Capture kits only after both placements have settled; the earlier
         // per-team observation can otherwise retain a power that will not enter combat.
         for (const team of data) team.kits = kits(session.unitsHolder.getAllAllies(team.team));
+        if (plans) server.live!.checkLaid(session, plans);
         return {
             teams: data,
             terrain: terrain(session.grid.getScatteredMountainsStanding()),
             nativeMethod: "commitBotSetupForTeam/rePlaceTeam",
+            ...(plans ? { setups: "learned-setup" as const } : {}),
             deliveryDraftConsumed: flags ?? { a: budget(), b: budget() },
         };
     } finally {
@@ -408,9 +463,30 @@ function nativeOpening(server: Server, prepared: Prepared, aIsGreen: boolean) {
     }
 }
 
+/** A finished fight's native search, which must have decided something. */
+function searchEvidence(decisions: number, sources: readonly INativeRolloutStatistics[]) {
+    const total = (name: "nativeBanks" | "tsBanks" | "reusedPairs") => sources.reduce((sum, row) => sum + row[name], 0);
+    const stats = {
+        decisions,
+        nativeBanks: total("nativeBanks"),
+        tsBanks: total("tsBanks"),
+        reusedPairs: total("reusedPairs"),
+    };
+    if (!stats.decisions || !stats.nativeBanks) {
+        const refusals = sources.map(({ mode, fallback, rootFallback }) => ({ mode, fallback, rootFallback }));
+        throw new Error(`Fight completed without Zig search: ${JSON.stringify({ ...stats, sources: refusals })}`);
+    }
+    return stats;
+}
+
 export async function loadAuthoritativeMetaAdapter(): Promise<IAiMetaRuntimeAdapter> {
     await assertAuthoritativeMetaCommon();
-    const load = (path: string) => import(pathToFileURL(resolve(aiMetaServerRoot(), path)).href);
+    const load = (path: (typeof AI_META_SERVER_MODULES)[number]) =>
+        import(pathToFileURL(resolve(aiMetaServerRoot(), path)).href);
+    const live: LivePlay | undefined =
+        process.env.AI_META_RANKED_LIVE === "1"
+            ? await (await load("src/simulation/premium_collection/live_play.ts")).LivePlay.create()
+            : undefined;
     const zigRequested = process.env.AI_META_RANKED_ZIG === "1";
     const zig = zigRequested
         ? await Promise.all([
@@ -435,6 +511,7 @@ export async function loadAuthoritativeMetaAdapter(): Promise<IAiMetaRuntimeAdap
     ]);
     session.playSessionManager.stop();
     const server: Server = {
+        ...(live && { live }),
         PlaySessionManager: session.PlaySessionManager,
         placementOptions: placement.RANKED_PLACEMENT_OPTIONS,
         bundle: decider.decideRankedBundleForTeam,
@@ -472,8 +549,9 @@ export async function loadAuthoritativeMetaAdapter(): Promise<IAiMetaRuntimeAdap
             const prepared = prepareMetaPair(options, pair, undefined, (seed, map, variants) =>
                 draft(server, seed, map, variants, `sim-${combatSeed}`),
             );
-            const a = nativeOpening(server, prepared, true),
-                b = nativeOpening(server, prepared, false);
+            const [first, second] = live ? livePairSetups(live, prepared) : [];
+            const a = nativeOpening(server, prepared, true, first),
+                b = nativeOpening(server, prepared, false, second);
             prepared.evidence!.authoritativeSetup = { schema: "native-ranked-openings-v1", openings: [a, b] };
             openings.set(prepared, [a, b]);
             return prepared;
@@ -482,12 +560,12 @@ export async function loadAuthoritativeMetaAdapter(): Promise<IAiMetaRuntimeAdap
             const opening = openings.get(prepared)![aIsGreen ? 0 : 1];
             const strategy = (index: number) => {
                 const data = opening.teams[index];
-                const base = zig ? createV08A19Strategy() : createAIStrategy("v0.8");
+                const base = zig || live ? createV08A19Strategy() : createAIStrategy("v0.8");
                 const place = base.placeArmy.bind(base);
                 base.placeArmy = (units, context) => {
                     assert.deepEqual(bodies(units), data.bodies);
                     // Placement also initializes the strategy's combat profile for this army.
-                    if (zig) place(units, context);
+                    if (zig || live) place(units, context);
                     return new Map(units.map((u, i) => [u.getId(), data.positions[i]]));
                 };
                 return base;
@@ -522,6 +600,27 @@ export async function loadAuthoritativeMetaAdapter(): Promise<IAiMetaRuntimeAdap
                     setDeterministicRandomSource(makeRng(prepared.combatSeed));
                 },
             };
+            if (live) {
+                const [left, right] = (
+                    aIsGreen ? [prepared.armyA, prepared.armyB] : [prepared.armyB, prepared.armyA]
+                ).map(({ creatureIds }) => creatureIds);
+                result.searchDriverFactory = (deps, match) => {
+                    const { driver, revision } = live.search(deps, match, { map: prepared.map, left, right });
+                    return {
+                        chooseDecision: (...args) => driver.chooseDecision(...args),
+                        onFightReady: () => driver.onFightReady(),
+                        onMatchEnd(...args) {
+                            driver.onMatchEnd(...args);
+                            const { decisions, "reply-tree": trees = 0 } = driver.statistics!;
+                            nativeEvidence.set(result, {
+                                ...searchEvidence(decisions, driver.nativeRolloutSources ?? []),
+                                trees,
+                                revision,
+                            });
+                        },
+                    };
+                };
+            }
             if (zig) {
                 result.searchDriverFactory = (deps, match) => {
                     assert(match.offlineDeterministicWork, "Ranked evidence must use deterministic search work");
@@ -574,27 +673,9 @@ export async function loadAuthoritativeMetaAdapter(): Promise<IAiMetaRuntimeAdap
                         },
                         onMatchEnd(winner, reason) {
                             for (const search of drivers) search.onMatchEnd(winner, reason);
+                            const decisions = drivers.reduce((sum, search) => sum + search.report.decisions, 0);
                             const sources = drivers.flatMap((search) => search.nativeRolloutSources);
-                            const total = (name: "nativeBanks" | "tsBanks" | "reusedPairs") =>
-                                sources.reduce((sum, row) => sum + row[name], 0);
-                            const stats = {
-                                decisions: drivers.reduce((sum, search) => sum + search.report.decisions, 0),
-                                nativeBanks: total("nativeBanks"),
-                                tsBanks: total("tsBanks"),
-                                reusedPairs: total("reusedPairs"),
-                            };
-                            if (!stats.decisions || !stats.nativeBanks)
-                                throw new Error(
-                                    `Fight completed without Zig search: ${JSON.stringify({
-                                        ...stats,
-                                        sources: sources.map(({ mode, fallback, rootFallback }) => ({
-                                            mode,
-                                            fallback,
-                                            rootFallback,
-                                        })),
-                                    })}`,
-                                );
-                            nativeEvidence.set(result, stats);
+                            nativeEvidence.set(result, searchEvidence(decisions, sources));
                         },
                     };
                 };

@@ -158,7 +158,15 @@ export interface IAiMetaFormationEvidence {
 }
 
 export interface IAiMetaFightEvidence {
-    nativeSearch?: { decisions: number; nativeBanks: number; tsBanks: number; reusedPairs: number };
+    nativeSearch?: {
+        decisions: number;
+        nativeBanks: number;
+        tsBanks: number;
+        reusedPairs: number;
+        /** The live AI's fights: the decisions its reply tree made, and the parts it played, as a live game names them. */
+        trees?: number;
+        revision?: string;
+    };
     formationChoices?: Record<"a" | "b", IMetaFormationDecision>;
     aIsGreen: boolean;
     formations: { a: IAiMetaFormationEvidence; b: IAiMetaFormationEvidence };
@@ -205,6 +213,8 @@ export interface IAiMetaNativeOpenings {
     schema: "native-ranked-openings-v1";
     openings: {
         nativeMethod: string;
+        /** Which setups the native commit took; absent: its own. */
+        setups?: "learned-setup";
         teams: {
             team: number;
             roster: IArmyUnitSpec[];

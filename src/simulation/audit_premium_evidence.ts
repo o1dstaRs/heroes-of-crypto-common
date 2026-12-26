@@ -158,6 +158,8 @@ export class PremiumEvidenceAudit {
     public healthFights = 0;
     public readonly healthTotals = summarizePremiumHealth([]);
     public readonly nativeSearch = { fights: 0, decisions: 0, nativeBanks: 0, tsBanks: 0, reusedPairs: 0 };
+    /** The live AI's fights: the reply trees they grew, and how many fights played each revision of it. */
+    public readonly livePlay = { trees: 0, revisions: {} as Record<string, number> };
     public readonly combatMetrics = {
         schema: PREMIUM_COMBAT_METRICS_SCHEMA,
         fights: 0,
@@ -379,7 +381,7 @@ export class PremiumEvidenceAudit {
         }
         for (const fight of evidence.fights!) {
             if (fight.nativeSearch) {
-                const { decisions, nativeBanks, tsBanks, reusedPairs } = fight.nativeSearch;
+                const { decisions, nativeBanks, tsBanks, reusedPairs, trees, revision } = fight.nativeSearch;
                 if (
                     ![decisions, nativeBanks, tsBanks, reusedPairs].every(
                         (count) => Number.isSafeInteger(count) && count >= 0,
@@ -393,6 +395,12 @@ export class PremiumEvidenceAudit {
                 this.nativeSearch.nativeBanks += nativeBanks;
                 this.nativeSearch.tsBanks += tsBanks;
                 this.nativeSearch.reusedPairs += reusedPairs;
+                if (revision !== undefined) {
+                    if (!revision || !Number.isSafeInteger(trees) || trees! < 0 || trees! > decisions)
+                        throw new Error(`Invalid live search evidence: ${evidence.scenarioId}`);
+                    this.livePlay.trees += trees!;
+                    increment(this.livePlay.revisions, revision);
+                }
             }
             if (fight.healthLedger) {
                 this.healthFights++;
@@ -561,6 +569,7 @@ export class PremiumEvidenceAudit {
                 },
                 combatMetrics: this.combatMetrics,
                 ...(this.nativeSearch.fights && { nativeSearch: this.nativeSearch }),
+                ...(Object.keys(this.livePlay.revisions).length && { livePlay: this.livePlay }),
                 committedHealth: { fights: this.healthFights, ...this.healthTotals },
                 committedEventTypes: this.committedEvents,
                 namedMechanics: {
@@ -663,11 +672,12 @@ export async function auditPremiumEvidence(summaryPath: string, snapshotPath?: s
     }
     if (audit.families !== summary.provenance.totalPairs || audit.fights !== summary.provenance.totalGames)
         throw new Error("Audit counts disagree with summary");
-    if (
-        summary.provenance.fightProfile?.searchBackend === "verified-zig-deepening" &&
-        audit.nativeSearch.fights !== audit.fights
-    )
+    const { searchBackend } = summary.provenance.fightProfile ?? {};
+    const live = searchBackend === "verified-zig-live";
+    if ((live || searchBackend === "verified-zig-deepening") && audit.nativeSearch.fights !== audit.fights)
         throw new Error("Every fight in the ranked Zig snapshot must include verified native search evidence");
+    const named = Object.values(audit.livePlay.revisions).reduce((sum, fights) => sum + fights, 0);
+    if (named !== (live ? audit.fights : 0)) throw new Error("Exactly the live AI's fights name the parts they played");
     const retrieval: Record<
         string,
         { supports: number[]; milliseconds: number[]; zero: number; limited: number; supported: number }

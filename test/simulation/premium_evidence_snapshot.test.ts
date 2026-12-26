@@ -431,6 +431,25 @@ describe("immutable Premium evidence snapshots", () => {
         await expect(auditPremiumEvidence(input, output)).rejects.toThrow("does not match these raw archives");
     });
 
+    it("requires every fight of the live AI, and no other, to name the parts that played it", async () => {
+        const metadata = structuredClone(summary);
+        metadata.provenance.fightProfile.searchBackend = "verified-zig-live";
+        const live = structuredClone(captured);
+        const search = { decisions: 20, nativeBanks: 200, tsBanks: 0, reusedPairs: 0, trees: 18, revision: "live-v1" };
+        for (const fight of live.evidence!.fights!) fight.nativeSearch = { ...search };
+        const report = await auditPremiumEvidence(save("live-play", [live], metadata));
+        expect(report.telemetry.livePlay).toEqual({ trees: 36, revisions: { "live-v1": 2 } });
+        await expect(auditPremiumEvidence(save("live-play-of-another-ai", [live]))).rejects.toThrow("Exactly the live");
+        delete live.evidence!.fights![1].nativeSearch!.revision;
+        await expect(auditPremiumEvidence(save("live-play-unnamed", [live], metadata))).rejects.toThrow(
+            "Exactly the live",
+        );
+        live.evidence!.fights![1].nativeSearch = { ...search, trees: 21 };
+        await expect(auditPremiumEvidence(save("live-play-miscounted", [live], metadata))).rejects.toThrow(
+            "Invalid live search evidence",
+        );
+    });
+
     it("refuses smoke publication, partial input, duplicate families and invalid retained artifacts", async () => {
         const input = save("candidate", [captured]);
         await expect(buildPremiumEvidenceSnapshot(input, join(directory, "candidate.sqlite"))).rejects.toThrow(

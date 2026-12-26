@@ -102,6 +102,8 @@ export interface IBotSeatSearchHost {
     readonly zigDeepening: boolean;
     /** Native rollouts are switched on (HOC_NATIVE_ROLLOUTS "on"), not off or shadow. */
     readonly nativeRolloutsOn: boolean;
+    /** Search natively in runMatch's headless fights as well, whose engine is not the server's: evidence collections do. */
+    readonly headlessFights?: boolean;
     /** Reuse native samples within a turn unless the driver options say otherwise (HOC_A19_ZIG_ROLLOUT_REUSE not "0"). */
     readonly nativeRolloutReuse: boolean;
     /** The ready-Empower support for Nightmare decks (HOC_A19_NIGHTMARE_READY_EMPOWER not "off"). */
@@ -155,10 +157,10 @@ export const createHostBotSeatSearchDriver = (
         return createBotSeatSearchDriver(deps, match, version, profile, options);
     }
     const thinkMs = host.thinkMs;
+    const { nativeHarness } = deps;
+    const known = nativeHarness?.engine === "server" || (nativeHarness !== undefined && host.headlessFights === true);
     const native =
-        thinkMs === undefined && deps.nativeHarness?.engine === "server" && host.zigDeepening && host.nativeRolloutsOn
-            ? getNativeRolloutBackend()
-            : null;
+        thinkMs === undefined && known && host.zigDeepening && host.nativeRolloutsOn ? getNativeRolloutBackend() : null;
     const zigDeepening = native !== null;
     if (thinkMs === undefined && !zigDeepening) {
         return createBotSeatSearchDriver(deps, match, version, profile, options);

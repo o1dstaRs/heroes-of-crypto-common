@@ -746,7 +746,8 @@ export function renderAiMetaReport(summaryValue: unknown, options: IRenderAiMeta
     const fightProfile = asRecord(provenanceRecord.fightProfile);
     const studyProfile = String(fightProfile.studyProfile);
     const searchProfile = asRecord(fightProfile.search);
-    const zigSearch = fightProfile.searchBackend === "verified-zig-deepening";
+    const livePlay = fightProfile.searchBackend === "verified-zig-live";
+    const zigSearch = livePlay || fightProfile.searchBackend === "verified-zig-deepening";
     const complementaryR2 = searchProfile.rollouts === 2 && searchProfile.chanceSampling === "actor-antithetic";
     const nativeStudy = studyProfile === "premium-ranked-current-v1";
     const premiumStudy = [
@@ -794,9 +795,13 @@ export function renderAiMetaReport(summaryValue: unknown, options: IRenderAiMeta
     const fightIdentity = candidateId ? `${fightVersion} + ${candidateId.toUpperCase()}` : fightVersion;
     const horizon = finiteNumber(searchProfile, ["horizon"]);
     const rollouts = finiteNumber(searchProfile, ["rollouts"]);
-    const searchIdentity = zigSearch
-        ? "Zig deepening"
-        : [horizon === null ? "" : `H${horizon}`, rollouts === null ? "" : `R${rollouts}`].filter(Boolean).join(" / ");
+    const searchIdentity = livePlay
+        ? "the live bot seat's search"
+        : zigSearch
+          ? "Zig deepening"
+          : [horizon === null ? "" : `H${horizon}`, rollouts === null ? "" : `R${rollouts}`]
+                .filter(Boolean)
+                .join(" / ");
     const generatedAt = textValue(summary, ["generatedAt"], "Not reported");
     const totalGames = cohorts.reduce((sum, cohort) => sum + (cohort.games ?? 0), 0);
     const partialRun = summary.complete !== undefined && summary.complete !== true;
@@ -1093,7 +1098,7 @@ body{overflow-x:clip;background:radial-gradient(circle at 50% -12%,rgba(255,143,
     <details class="details-card run-details">
       <summary>How to read these results</summary>
       <h3>${nativeStudy ? "Current policy · observational evidence" : premiumStudy ? "Premium coverage study · exploratory evidence" : "Controlled strength and associative composition"}</h3>
-      <p class="method-note">${nativeStudy ? "Ranked Draft uses the server’s draft decisions and setup rules. Prescribed-army cohorts start from assigned rosters and artifacts. Upgrade rows track the purchases made in each seat. Scores are composition-confounded associations from simulated fights." : premiumStudy ? premiumSetupNotice + augmentDomainNotice + learningNotice + "The artifact charts use setup exploration. Augment exploration follows the 5-, 6-, and 7-point doctrine budgets. Unit and synergy scores are composition-confounded associations. Confidence intervals use independent matchup families." : "Artifact and augment plans were assigned using the policy’s 20% uniform exploration. Synergy scores reflect the exact faction, variant, and active level and are composition-confounded associations."}</p>
+      <p class="method-note">${livePlay ? "Both seats are the live ranked AI. It chose every upgrade, formation and move. " : ""}${nativeStudy ? "Ranked Draft uses the server’s draft decisions and setup rules. Prescribed-army cohorts start from assigned rosters and artifacts. Upgrade rows track the purchases made in each seat. Scores are composition-confounded associations from simulated fights." : premiumStudy ? premiumSetupNotice + augmentDomainNotice + learningNotice + "The artifact charts use setup exploration. Augment exploration follows the 5-, 6-, and 7-point doctrine budgets. Unit and synergy scores are composition-confounded associations. Confidence intervals use independent matchup families." : "Artifact and augment plans were assigned using the policy’s 20% uniform exploration. Synergy scores reflect the exact faction, variant, and active level and are composition-confounded associations."}</p>
       <p class="method-note">Use the confidence intervals to compare close scores. Compare augment plans within the same doctrine budget.</p>
       ${premiumStudy ? '<p class="method-note">Rows with no sampled fights have no strength estimate.</p>' : ""}
       <h3>Cohort definitions</h3>

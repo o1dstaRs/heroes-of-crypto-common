@@ -30,7 +30,7 @@ import {
     REPLY_TREE_SUFFIX,
 } from "../../src/simulation/bot_seat/seat_search";
 import type { ISearchLeafNet } from "../../src/simulation/fight_net";
-import type { ILookaheadDeps } from "../../src/simulation/lookahead";
+import type { ILookaheadDeps, INativeHarness } from "../../src/simulation/lookahead";
 import {
     boardDigest,
     type INativeRolloutBackend,
@@ -366,7 +366,12 @@ describe("the bot seat's host with the reply tree", () => {
     });
 
     test("names it in the search profile where the library has the net and grows trees", () => {
-        const revision = (library: Partial<INativeRolloutBackend>, host = {}, options = {}) => {
+        const revision = (
+            library: Partial<INativeRolloutBackend>,
+            host = {},
+            options = {},
+            nativeHarness: INativeHarness = SERVER_NATIVE_HARNESS,
+        ) => {
             setNativeRolloutBackendForTests({ playsReplies: true, ...library } as INativeRolloutBackend);
             let profile: string | undefined;
             new BotSeatBrain(LIVE_TURNS.seed, {
@@ -382,13 +387,13 @@ describe("the bot seat's host with the reply tree", () => {
                     profile = driver.searchProfileRevision;
                     return driver;
                 },
-                nativeHarness: SERVER_NATIVE_HARNESS,
+                nativeHarness,
                 log: QUIET_LOG,
             }).end();
-            return profile!;
+            return profile;
         };
         const able = { fightNet: "fvn-v1", growsReplyTrees: true };
-        const ladder = revision(able, { replyTree: false });
+        const ladder = revision(able, { replyTree: false })!;
         expect(ladder.endsWith(FIGHT_NET_SUFFIX)).toBe(true);
         expect(revision(able, { replyTree: true })).toBe(ladder + REPLY_TREE_SUFFIX);
         // A study's driver may name the tree itself, or its own numbers.
@@ -400,5 +405,11 @@ describe("the bot seat's host with the reply tree", () => {
         const without = ladder.slice(0, -FIGHT_NET_SUFFIX.length);
         expect(revision({ growsReplyTrees: true }, { replyTree: true })).toBe(without);
         expect(revision(able, { replyTree: true, fightNet: false })).toBe(without);
+        // A headless fight's engine names no server: only a host that asks for it searches there as live.
+        const headless = { ...SERVER_NATIVE_HARNESS, engine: undefined };
+        expect(revision(able, { replyTree: true }, {}, headless)).toBeUndefined();
+        expect(revision(able, { replyTree: true, headlessFights: true }, {}, headless)).toBe(
+            ladder + REPLY_TREE_SUFFIX,
+        );
     });
 });

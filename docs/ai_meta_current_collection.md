@@ -1,6 +1,23 @@
 # Current ranked meta collection
 
-Use `ranked-current-a19-work` for a new default-policy study. It selects
+Use `ranked-current-live-work` to study the bots as they play today. The
+server's `src/simulation/premium_collection/live_play.ts` drafts with the learned
+draft, chooses upgrades and formations with the learned setup, and fights both
+seats with the live search (finalist pass, fight net, reply tree), with fixed
+work in place of the live clock. It needs the native library (`HOC_SIM_LIB`).
+What differs from a live game:
+
+- the optional bans are skipped, and doctrines are drawn at random;
+- 24 short fights choose each setup, as in a live game while another one waits for
+  the forecast workers (a lone game gets 48);
+- on maps 1 and 3 the second fight mirrors the first one's setups. Map 4's stones
+  differ between the two fights, so there both seats choose anew.
+
+Every fight records the revision of the search that played it, and the audit
+requires one.
+
+`ranked-current-a19-work` and `ranked-current-zig-work` keep the setups and the
+fights of the earlier collections. `ranked-current-a19-work` selects
 `premium-ranked-current-v1` evidence (v7), runs the current server draft deciders,
 and carries the V3, contextual and delivery override budgets across collision
 retries. The sibling server is resolved relative to the source tree, or through
@@ -24,6 +41,14 @@ This is the v0.8 combat engine with current adopted draft/setup policies, not th
 native untrained v0.9 combat model or a live deadline qualification. Optional
 human bans are still skipped. Only ranked-draft exercises picking; six prescribed
 cohorts use synthetic armies and artifact assignments.
+
+## Compile the collector
+
+`bun src/simulation/build_ai_meta_program.ts FILE` compiles the collector for the
+machine it runs on. Run it as `bun --aot-program-file FILE` with the arguments of
+`measure_ai_meta_cohorts.ts`. The records are the same to the byte, with 9% less
+CPU time (eight pairs of the live profile on a 9950X3D2, December 26, 2026). A
+program refuses to run once the sources on disk are not the ones it was built from.
 
 ## Keep populations separate
 

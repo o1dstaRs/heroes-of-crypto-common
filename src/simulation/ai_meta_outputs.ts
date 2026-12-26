@@ -9,7 +9,9 @@ import { PremiumEvidenceSnapshot } from "./premium_evidence_snapshot";
 
 /** CLI defaults only. Programmatic, registered experiments keep their explicit run options. */
 export function aiMetaOutputContract(profile: string, environment: NodeJS.ProcessEnv) {
-    const currentRanked = profile === "ranked-current-a19-work" || profile === "ranked-current-zig-work";
+    const currentRanked = ["ranked-current-a19-work", "ranked-current-zig-work", "ranked-current-live-work"].includes(
+        profile,
+    );
     const mode = environment.AI_META_OUTPUT_MODE ?? "premium";
     if (mode !== "premium" && mode !== "legacy-oracle")
         throw new Error("AI_META_OUTPUT_MODE must be premium or explicitly legacy-oracle");

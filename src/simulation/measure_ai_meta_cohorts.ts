@@ -797,7 +797,13 @@ interface IWorkerError {
 type WorkerReply = IWorkerReady | IWorkerResult | IWorkerError;
 
 export type AiMetaFightProfileId =
-    "a13" | "a19" | "a19-work" | "a19-bot-seat" | "ranked-current-a19-work" | "ranked-current-zig-work";
+    | "a13"
+    | "a19"
+    | "a19-work"
+    | "a19-bot-seat"
+    | "ranked-current-a19-work"
+    | "ranked-current-zig-work"
+    | "ranked-current-live-work";
 
 /**
  * The profile an invocation that names none plays (owner, 2026-11-26: newly sealed research plans default to the
@@ -829,6 +835,36 @@ const definedEnvironment = (
     );
 
 const AI_META_FIGHT_PROFILES: Readonly<Record<AiMetaFightProfileId, IAiMetaFightProfile>> = Object.freeze({
+    /** The server's default bot seat as it plays when the source is frozen; every fight records the parts it played. */
+    "ranked-current-live-work": Object.freeze({
+        id: "ranked-current-live-work",
+        title: "Heroes of Crypto — The Live Ranked AI: Learned Draft, Learned Setup and Live Search",
+        fightVersion: "v0.8",
+        authoritativeRanked: true,
+        provenance: Object.freeze({
+            ...V08_A19_PROFILE,
+            name: "ranked-current+v0.8-live-work",
+            searchBudget: "offline-deterministic-work",
+            searchBackend: "verified-zig-live",
+            livePlay: Object.freeze({
+                draft: "learned draft; optional bans are skipped",
+                setup: "learned setup judged by 24 short fights, the live rule while another game waits",
+                swappedSeats: "maps 1 and 3 mirror the first fight's setups; on map 4 every seat chooses anew",
+                search: "the live search of both seats without a clock",
+            }),
+            collectionPopulation:
+                "current-ranked-draft-and-native-setup; prescribed cohorts use synthetic artifact assignments",
+        }),
+        workerEnvironment: definedEnvironment({
+            ...buildV08A19SearchEnvironment(),
+            V08_A19_SEARCH: "1",
+            HOC_A19_CONTEXT_POLICY: "on",
+            HOC_NATIVE_ROLLOUTS: "on",
+            AI_META_RANKED_LIVE: "1",
+        }),
+        strategyProfileId: AI_META_REGISTERED_VERSION_STRATEGY_PROFILE,
+        offlineDeterministicWork: true,
+    }),
     "ranked-current-zig-work": Object.freeze({
         id: "ranked-current-zig-work",
         title: "Heroes of Crypto — Current Ranked Draft and Native Setup / Zig Deepening",
@@ -1002,6 +1038,7 @@ export function sanitizedAiMetaEnvironment(
 ): NodeJS.ProcessEnv {
     const environment = { ...source };
     const exact = new Set([
+        "AI_META_RANKED_LIVE",
         "AI_META_RANKED_ZIG",
         "COHORT",
         "FORCE_CREATURES",
@@ -1227,6 +1264,20 @@ function sourceFingerprint(): string {
     return fingerprintSourceTree(process.cwd(), ["src"], ["package.json"]);
 }
 
+/** Set in a compiled program (build_ai_meta_program.ts): the sources it was built from. */
+declare const AI_META_PROGRAM_SOURCES: string | undefined;
+
+/** The sources of a compiled program as they are on disk, the server's too when the program holds it. */
+export const aiMetaProgramSources = (server: boolean): string =>
+    [sourceFingerprint(), ...(server ? [aiMetaAuthoritativeSource().serverSha256] : [])].join(" ");
+
+/** A run records the sources on disk, so a program built from others must not play it. */
+function assertProgramSources(): void {
+    if (typeof AI_META_PROGRAM_SOURCES === "undefined") return;
+    if (aiMetaProgramSources(AI_META_PROGRAM_SOURCES.includes(" ")) !== AI_META_PROGRAM_SOURCES)
+        throw new Error("The compiled collector was built from other sources: run build_ai_meta_program.ts again");
+}
+
 export interface IAiMetaSourceIdentity {
     commonCommit: string;
     commonDirty: boolean;
@@ -1266,7 +1317,8 @@ export function captureAiMetaSourceIdentity(): IAiMetaSourceIdentity {
             cpuModel: processors[0]?.model ?? "unknown",
             logicalCpus: processors.length,
             availableParallelism: availableParallelism(),
-            totalMemoryBytes: totalmem(),
+            // In whole GiB: the kernel's own share changes a little at every restart, which may resume a run.
+            totalMemoryBytes: Math.round(totalmem() / 2 ** 30) * 2 ** 30,
         },
     };
 }
@@ -1579,7 +1631,8 @@ async function runCohort(
 const AI_META_USAGE =
     "Usage: bun src/simulation/measure_ai_meta_cohorts.ts " +
     "[games-per-cohort=150000] [base-seed=85000717] [out-dir] [concurrency] [cohorts-csv] [parallel-cohorts] " +
-    "[fight-profile=a19-bot-seat|a13|a19|a19-work|ranked-current-a19-work|ranked-current-zig-work] [pair-start=0] [pair-count=all]. " +
+    "[fight-profile=a19-bot-seat|a13|a19|a19-work|ranked-current-a19-work|ranked-current-zig-work|" +
+    "ranked-current-live-work] [pair-start=0] [pair-count=all]. " +
     "An empty or omitted fight profile plays a19-bot-seat (the production bot seat's deep-fit search, neural off, " +
     "offline deterministic work); a named profile keeps its own driver. " +
     "Defaults to premium-ranked-v4 learning capture and an audited premium.sqlite (a19-bot-seat or a19-work). " +
@@ -1655,6 +1708,7 @@ async function main(argv: readonly string[] = process.argv.slice(2)): Promise<vo
     const summaryPath = join(outDir, "ai-meta.summary.json");
     // Freeze identity before workers load the simulation. A shared main working tree may
     // keep changing while this multi-hour run is in progress.
+    assertProgramSources();
     const runIdentity = captureAiMetaSourceIdentity();
     const run = openAiMetaRun(
         outDir,
