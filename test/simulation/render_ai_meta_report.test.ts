@@ -595,6 +595,21 @@ describe("render_ai_meta_report", () => {
         expect(whole).not.toContain("Interim result");
     });
 
+    test("says in the run details that a run ended before all planned fights were played", () => {
+        const report = (plannedGamesPerCohort: number) =>
+            renderAiMetaReport({
+                complete: true,
+                provenance: { gamesPerCohort: 480, stoppedEarly: { plannedGamesPerCohort } },
+                cohorts: ["ranked-draft", "uniform-mixed"].map((cohort) => ({ cohort, games: 480 })),
+                rankings: {},
+            });
+        const stopped = report(10_080);
+        expect(stopped).toContain('<p class="subtitle">960 simulated fights · 2 cohorts</p>');
+        expect(stopped).toContain("This run was planned for 20,160 fights and ended early, after 960.");
+        expect(stopped).not.toContain("Interim result");
+        expect(report(480)).not.toContain("ended early");
+    });
+
     test("labels a direct legacy four-map aggregate as non-live evidence", () => {
         const html = renderAiMetaReport({
             provenance: { maps: [1, 2, 3, 4] },

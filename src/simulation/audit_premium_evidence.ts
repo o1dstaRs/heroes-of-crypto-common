@@ -16,7 +16,12 @@ import { normalizeFootprintSide } from "../grid/grid_math";
 import { simulationGridSettings } from "./battle_engine";
 import { footprintCellsForRecord } from "./footprint";
 import { aiMetaEvidencePartition, type IAiMetaFightEvidence } from "./ai_meta_evidence";
-import { isPremiumMetaStudy, isFullAugmentStudy, PREMIUM_META_POLICY_LEARNING_STUDY } from "./ai_meta_study";
+import {
+    holdsDeclaredPairs,
+    isPremiumMetaStudy,
+    isFullAugmentStudy,
+    PREMIUM_META_POLICY_LEARNING_STUDY,
+} from "./ai_meta_study";
 import { premiumLearningDecisions } from "./premium_learning_decisions";
 import { getUpgradePoints } from "../doctrines/doctrine_properties";
 import { CreatureByLevel } from "../generated/protobuf/v1/creature_gen";
@@ -654,12 +659,11 @@ export async function auditPremiumEvidence(summaryPath: string, snapshotPath?: s
                 audit.add(record, Buffer.byteLength(line));
                 pairs++;
             }
-            const start = summary.provenance.pairWindow?.start ?? 0;
             if (
                 pairs !== cohort.pairs ||
                 pairs * 2 !== cohort.games ||
                 pairIndices.size !== pairs ||
-                [...pairIndices].some((pair) => pair < start || pair >= start + pairs) ||
+                !holdsDeclaredPairs(pairIndices, summary.provenance.pairWindow ?? { start: 0, count: pairs }) ||
                 AI_META_MAPS.some((map) => (mapGames[map] ?? 0) !== (cohort.mapGames[map] ?? 0))
             )
                 throw new Error("Audit cohort/map counts or pair window mismatch");

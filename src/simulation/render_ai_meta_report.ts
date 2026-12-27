@@ -805,10 +805,13 @@ export function renderAiMetaReport(summaryValue: unknown, options: IRenderAiMeta
     const generatedAt = textValue(summary, ["generatedAt"], "Not reported");
     const totalGames = cohorts.reduce((sum, cohort) => sum + (cohort.games ?? 0), 0);
     const partialRun = summary.complete !== undefined && summary.complete !== true;
+    const planned = (part: unknown): number =>
+        (countValue(asRecord(part), ["plannedGamesPerCohort"]) ?? 0) * cohorts.length;
     // Set by an interim merge: the summary is complete for its first pairs, and the collection goes on.
-    const plannedGames =
-        (countValue(asRecord(provenanceRecord.interim), ["plannedGamesPerCohort"]) ?? 0) * cohorts.length;
+    const plannedGames = planned(provenanceRecord.interim);
     const interimRun = plannedGames > totalGames;
+    // Set by the merge of a run that ended before all its planned fights were played.
+    const plannedBeforeStop = planned(provenanceRecord.stoppedEarly);
     const provenanceMaps = Array.isArray(provenanceRecord.maps) ? provenanceRecord.maps.map(String) : [];
     const reportScope = [
         totalGames
@@ -1122,6 +1125,7 @@ body{overflow-x:clip;background:radial-gradient(circle at 50% -12%,rgba(255,143,
       ${fightVersion === "v0.9" && fightProfile.combatModelPromoted === false ? '<p class="method-note">This historical profile delegates combat decisions to v0.8 through the v0.9 anchor.</p>' : ""}
       ${complementaryR2 && !zigSearch ? '<p class="method-note">The prior 6,000-game R2 comparison scored 48.91% against R4 (95% interval 47.33–50.50%) and fell short of establishing the 48% non-inferiority floor. A separate fight workload measured a 37.86% time reduction.</p>' : ""}
       ${recovery ? `<p class="method-note">Fixed-case recovery reused ${formatInteger(recovery.reusedPairs)} original families (${formatInteger(recovery.reusedPairs * 2)} fights) and reran ${formatInteger(recovery.executedPairs)} missing families (${formatInteger(recovery.executedPairs * 2)} fights). The recovery manifest retains the original sources and hashes.</p>` : ""}
+      ${plannedBeforeStop > totalGames ? `<p class="method-note">This run was planned for ${formatInteger(plannedBeforeStop)} fights and ended early, after ${formatInteger(totalGames)}.</p>` : ""}
       ${renderRunMetadata(summary)}
       ${executionTimingHtml}
       <h3>Source and settings</h3><dl class="provenance">${provenanceHtml}</dl>

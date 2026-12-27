@@ -468,6 +468,15 @@ describe("immutable Premium evidence snapshots", () => {
                 development: true,
             }),
         ).rejects.toThrow("entire declared pair window");
+        const ranges = [{ start: captured.pair + 1, count: 1 }];
+        const elsewhere = save("other-range", [captured], {
+            ...summary,
+            provenance: { ...summary.provenance, pairWindow: { ...summary.provenance.pairWindow, ranges } },
+        });
+        await expect(
+            buildPremiumEvidenceSnapshot(elsewhere, join(directory, "other-range.sqlite"), { development: true }),
+        ).rejects.toThrow("out-of-window");
+        await expect(auditPremiumEvidence(elsewhere)).rejects.toThrow("pair window mismatch");
         const duplicate = save("duplicate", [captured, captured]);
         const output = join(directory, "duplicate.sqlite");
         await expect(buildPremiumEvidenceSnapshot(duplicate, output, { development: true })).rejects.toThrow("UNIQUE");

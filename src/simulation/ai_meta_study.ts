@@ -37,6 +37,26 @@ export const premiumStudyEvidenceSchema = (study: AiMetaStudy) =>
             : PREMIUM_META_EVIDENCE_SCHEMA;
 export type AiMetaStudy = (typeof PREMIUM_META_STUDIES)[number];
 
+export interface IAiMetaPairWindow {
+    start: number;
+    count: number;
+    /** Only after an early stop: the parts of the planned run that every cohort had finished. */
+    ranges?: readonly { start: number; count: number }[];
+}
+
+/** Whether these are exactly the pairs that a run declares. */
+export function holdsDeclaredPairs(pairs: Iterable<number>, window: IAiMetaPairWindow): boolean {
+    const declared = (window.ranges ?? [window]).flatMap(({ start, count }) =>
+        Array.from({ length: count }, (_, index) => start + index),
+    );
+    const held = [...pairs].sort((a, b) => a - b);
+    return (
+        held.length === window.count &&
+        held.length === declared.length &&
+        held.every((pair, index) => pair === declared[index])
+    );
+}
+
 export function aiMetaStudyFromEnvironment(): AiMetaStudy | undefined {
     const value = process.env.AI_META_STUDY_PROFILE;
     if (!value) return undefined;

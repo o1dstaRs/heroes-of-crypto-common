@@ -34,6 +34,7 @@ import {
     PREMIUM_META_POLICY_LEARNING_SCHEMA,
     PREMIUM_META_CURRENT_SCHEMA,
     PREMIUM_META_POLICY_LEARNING_STUDY,
+    holdsDeclaredPairs,
     isFullAugmentStudy,
     PREMIUM_META_EVIDENCE_SCHEMA,
     isPremiumMetaStudy,
@@ -363,21 +364,11 @@ export async function buildPremiumEvidenceSnapshot(
                 )
                     throw new Error("Raw records disagree with declared cohort counts");
                 const window = provenance.pairWindow;
-                if (
-                    !window ||
-                    lineNumber !== window.count ||
-                    db
-                        .query<{ minimum: number; maximum: number }, [string]>(
-                            "SELECT MIN(pair_index) minimum, MAX(pair_index) maximum FROM family WHERE cohort=?",
-                        )
-                        .get(cohort.cohort)?.minimum !== window.start ||
-                    db
-                        .query<{ maximum: number }, [string]>(
-                            "SELECT MAX(pair_index) maximum FROM family WHERE cohort=?",
-                        )
-                        .get(cohort.cohort)?.maximum !==
-                        window.start + window.count - 1
-                )
+                const pairs = db
+                    .query<{ pair: number }, [string]>("SELECT pair_index pair FROM family WHERE cohort=?")
+                    .all(cohort.cohort)
+                    .map(({ pair }) => pair);
+                if (!window || lineNumber !== window.count || !holdsDeclaredPairs(pairs, window))
                     throw new Error("Missing or out-of-window scenario families");
                 if ((await fileHash(rawPath)) !== hash) throw new Error("Archive changed while building snapshot");
                 db.exec("COMMIT");

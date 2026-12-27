@@ -10,6 +10,7 @@ import {
     PREMIUM_META_STUDY,
     PREMIUM_META_PRIVATE_SETUP_STUDY,
     PREMIUM_META_DRAFT_SPEC,
+    holdsDeclaredPairs,
     premiumStudyChoice,
 } from "../../src/simulation/ai_meta_study";
 
@@ -18,6 +19,29 @@ describe("Premium ranked collection profile", () => {
         expect(() => validateAiMetaGamesPerCohort(500, true)).not.toThrow();
         expect(() => validateAiMetaGamesPerCohort(500)).toThrow();
         expect(() => validateAiMetaGamesPerCohort(501, true)).toThrow();
+    });
+    it("takes exactly the declared pairs, also from a run that ended early", () => {
+        expect(holdsDeclaredPairs([2, 0, 1], { start: 0, count: 3 })).toBe(true);
+        expect(holdsDeclaredPairs([1, 2, 3], { start: 0, count: 3 })).toBe(false);
+        const ranges = [
+            { start: 0, count: 2 },
+            { start: 8, count: 1 },
+        ];
+        expect(holdsDeclaredPairs([8, 0, 1], { start: 0, count: 3, ranges })).toBe(true);
+        for (const pairs of [
+            [0, 1],
+            [0, 1, 2],
+            [0, 1, 7],
+            [0, 1, 8, 9],
+            [0, 1, 1],
+        ])
+            expect(holdsDeclaredPairs(pairs, { start: 0, count: 3, ranges })).toBe(false);
+        expect(holdsDeclaredPairs([0, 1, 8], { start: 0, count: 4, ranges })).toBe(false);
+        const overlapping = [
+            { start: 0, count: 2 },
+            { start: 1, count: 1 },
+        ];
+        expect(holdsDeclaredPairs([0, 1, 2], { start: 0, count: 3, ranges: overlapping })).toBe(false);
     });
     const options = {
         cohort: "ranked-draft" as const,
